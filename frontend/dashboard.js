@@ -1,0 +1,371 @@
+/* Clinova Dashboard (Phase 1) */
+
+let currentUser = null;
+let hospitalsCache = [];
+let editingHospitalId = null;
+
+function meterHtml(label, avail, total) {
+  const a = Number(avail) || 0;
+  const t = Number(total) || 0;
+  const pct = t > 0 ? Math.round((a / t) * 100) : 0;
+  const cls = pct >= 45 ? "" : pct >= 20 ? "mid" : "low";
+  return `
+    <div class="meter">
+      <div class="meter-top">
+        <span>${escapeHtml(label)}</span>
+        <strong>${a} / ${t} free</strong>
+      </div>
+      <div class="meter-bar">
+        <div class="meter-fill ${cls}" style="width:${pct}%"></div>
+      </div>
+    </div>`;
+}
+
+function canEditHospital(hospitalId) {
+  if (!currentUser) return false;
+  if (currentUser.role === "super_admin") return true;
+  if (currentUser.role === "hospital_admin" && currentUser.hospital_id === hospitalId) return true;
+  return false;
+}
+
+function renderHospitals() {
+  const grid = document.getElementById("hospitalGrid");
+  if (!hospitalsCache.length) {
+    grid.innerHTML = '<div class="alert alert-info">No hospitals found yet. Run sql/03_seed_chennai.sql or add one in the Admin Console.</div>';
+    return;
+  }
+
+  let sumIcu = 0, sumIcuT = 0, sumTr = 0, sumTrT = 0, sumOr = 0, sumOrT = 0, sumV = 0, sumVT = 0;
+  for (const h of hospitalsCache) {
+    sumIcu += Number(h.icu_beds_available) || 0;
+    sumIcuT += Number(h.icu_beds_total) || 0;
+    sumTr += Number(h.trauma_beds_available) || 0;
+    sumTrT += Number(h.trauma_beds_total) || 0;
+    sumOr += Number(h.operating_rooms_available) || 0;
+    sumOrT += Number(h.operating_rooms_total) || 0;
+    sumV += Number(h.ventilators_available) || 0;
+    sumVT += Number(h.ventilators_total) || 0;
+  }
+  document.getElementById("sumIcu").textContent = `${sumIcu} / ${sumIcuT}`;
+  document.getElementById("sumTrauma").textContent = `${sumTr} / ${sumTrT}`;
+  document.getElementById("sumOr").textContent = `${sumOr} / ${sumOrT}`;
+  document.getElementById("sumVent").textContent = `${sumV} / ${sumVT}`;
+
+  grid.innerHTML = hospitalsCache
+    .map((h) => {
+      const isMine = currentUser && currentUser.hospital_id === h.id;
+      const bloodChips = (h.blood_inventory || [])
+        .map((b) => {
+          const cls = b.units_available === 0 ? "danger" : b.units_available <= 2 ? "warn" : "ok";
+          return `<span class="chip ${cls}">${escapeHtml(b.blood_group)}: ${escapeHtml(b.units_available)}</span>`;
+        })
+        .join("");
+      const docChips = (h.doctors || [])
+        .map((d) => {
+          const cls = d.is_available ? "ok" : "";
+          const state = d.is_available ? "On duty" : "Busy";
+          return `<span class="chip ${cls}">${escapeHtml(d.specialty)} (${state})</span>`;
+        })
+        .join("");
+      const eqChips = (h.equipment || [])
+        .map(
+          (e) =>
+            `<span class="chip">${escapeHtml(e.equipment_name)}: ${escapeHtml(e.available_count)}/${escapeHtml(e.total_count)}</span>`
+        )
+        .join("");
+
+      return `
+        <article class="card" style="margin-bottom:0">
+          <div class="hospital-header">
+            <div>
+              <h3 style="margin:0">${escapeHtml(h.name)} ${isMine ? '<span class="chip info">Your Hospital</span>' : ""}</h3>
+              <div class="muted">${escapeHtml(h.area)} · ${escapeHtml(h.phone)}</div>
+            </div>
+            ${
+              canEditHospital(h.id)
+                ? `<button type="button" class="btn-sm" data-edit-hosp="${escapeHtml(h.id)}">Update</button>`
+                : ""
+            }
+          </div>
+
+          ${meterHtml("ICU Beds", h.icu_beds_available, h.icu_beds_total)}
+          ${meterHtml("Trauma Beds", h.trauma_beds_available, h.trauma_beds_total)}
+          ${meterHtml("Operating Rooms", h.operating_rooms_available, h.operating_rooms_total)}
+          ${meterHtml("Ventilators", h.ventilators_available, h.ventilators_total)}
+
+          <div style="margin-top:10px">
+            <div class="muted"><strong>Blood Stock (units):</strong></div>
+            <div class="chips">${bloodChips || '<span class="muted">None</span>'}</div>
+          </div>
+
+          <div style="margin-top:10px">
+            <div class="muted"><strong>Doctors:</strong></div>
+            <div class="chips">${docChips || '<span class="muted">None listed</span>'}</div>
+          </div>
+
+          <div style="margin-top:10px">
+            <div class="muted"><strong>Equipment:</strong></div>
+            <div class="chips">${eqChips || '<span class="muted">None listed</span>'}</div>
+          </div>
+
+          <div class="muted" style="margin-top:10px">Last updated: ${escapeHtml(formatDateTime(h.updated_at))}</div>
+        </article>`;
+    })
+    .join("");
+}
+
+function renderCases(cases) {
+  const box = document.getElementById("casesBox");
+  const hospMap = Object.fromEntries(hospitalsCache.map((h) => [h.id, h.name]));
+  if (!cases.length) {
+    box.innerHTML = '<div class="alert alert-info">No emergency cases visible for your account right now.</div>';
+    return;
+  }
+
+  box.innerHTML = `
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Case</th>
+            <th>Patient (Fake)</th>
+            <th>Injury</th>
+            <th>Priority</th>
+            <th>Assigned Hospital</th>
+            <th>Status</th>
+            <th>Updated</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${cases
+            .map((c) => {
+              const sevCls =
+                c.final_severity === "high" ? "danger" : c.final_severity === "medium" ? "warn" : "ok";
+              return `
+                <tr>
+                  <td><strong>${escapeHtml(c.case_code)}</strong></td>
+                  <td>${escapeHtml(c.patient_name)} (${escapeHtml(c.age)}y)</td>
+                  <td>${escapeHtml(c.injury_type)}</td>
+                  <td><span class="chip ${sevCls}">${escapeHtml((c.final_severity || "").toUpperCase())}</span></td>
+                  <td>${escapeHtml(hospMap[c.assigned_hospital_id] || "Unassigned")}</td>
+                  <td><span class="chip">${escapeHtml(c.status)}</span></td>
+                  <td class="muted">${escapeHtml(formatDateTime(c.updated_at))}</td>
+                </tr>`;
+            })
+            .join("")}
+        </tbody>
+      </table>
+    </div>`;
+}
+
+async function loadAll() {
+  showMessage("dashError", "", "");
+  try {
+    const [hospitals, cases] = await Promise.all([
+      apiFetch("/api/hospitals"),
+      apiFetch("/api/cases"),
+    ]);
+    hospitalsCache = hospitals;
+    renderHospitals();
+    renderCases(cases);
+  } catch (err) {
+    showMessage("dashError", "error", err.message);
+  }
+}
+
+function openEditModal(hospitalId) {
+  const h = hospitalsCache.find((x) => x.id === hospitalId);
+  if (!h) return;
+  editingHospitalId = hospitalId;
+  showMessage("modalMsg", "", "");
+  document.getElementById("modalTitle").textContent = "Update: " + h.name;
+  document.getElementById("edIcuAvail").value = h.icu_beds_available;
+  document.getElementById("edIcuTot").value = h.icu_beds_total;
+  document.getElementById("edTraumaAvail").value = h.trauma_beds_available;
+  document.getElementById("edTraumaTot").value = h.trauma_beds_total;
+  document.getElementById("edOrAvail").value = h.operating_rooms_available;
+  document.getElementById("edOrTot").value = h.operating_rooms_total;
+  document.getElementById("edVentAvail").value = h.ventilators_available;
+  document.getElementById("edVentTot").value = h.ventilators_total;
+
+  renderModalDoctors(h);
+  syncBloodInput(h);
+  document.getElementById("editModal").classList.add("open");
+}
+
+function syncBloodInput(h) {
+  const bg = document.getElementById("edBloodGroup").value;
+  const row = (h.blood_inventory || []).find((b) => b.blood_group === bg);
+  document.getElementById("edBloodUnits").value = row ? row.units_available : 0;
+}
+
+function renderModalDoctors(h) {
+  const list = document.getElementById("modalDoctorsList");
+  const docs = h.doctors || [];
+  if (!docs.length) {
+    list.innerHTML = '<p class="muted">No doctors listed yet.</p>';
+    return;
+  }
+  list.innerHTML = docs
+    .map(
+      (d) => `
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid #e2e8f0">
+        <div><strong>${escapeHtml(d.full_name)}</strong> <span class="muted">(${escapeHtml(d.specialty)})</span></div>
+        <button type="button" class="btn-secondary btn-sm" data-toggle-doc="${escapeHtml(d.id)}" data-next="${d.is_available ? "false" : "true"}">
+          ${d.is_available ? "Set Busy" : "Set Available"}
+        </button>
+      </div>`
+    )
+    .join("");
+}
+
+document.getElementById("hospitalGrid").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-edit-hosp]");
+  if (btn) openEditModal(btn.dataset.editHosp);
+});
+
+document.getElementById("closeModalBtn").addEventListener("click", () => {
+  document.getElementById("editModal").classList.remove("open");
+});
+
+document.getElementById("edBloodGroup").addEventListener("change", () => {
+  const h = hospitalsCache.find((x) => x.id === editingHospitalId);
+  if (h) syncBloodInput(h);
+});
+
+document.getElementById("capForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  showMessage("modalMsg", "info", "Saving capacity...");
+  try {
+    await apiFetch(`/api/hospitals/${encodeURIComponent(editingHospitalId)}/capacity`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        icu_beds_available: Number(document.getElementById("edIcuAvail").value),
+        icu_beds_total: Number(document.getElementById("edIcuTot").value),
+        trauma_beds_available: Number(document.getElementById("edTraumaAvail").value),
+        trauma_beds_total: Number(document.getElementById("edTraumaTot").value),
+        operating_rooms_available: Number(document.getElementById("edOrAvail").value),
+        operating_rooms_total: Number(document.getElementById("edOrTot").value),
+        ventilators_available: Number(document.getElementById("edVentAvail").value),
+        ventilators_total: Number(document.getElementById("edVentTot").value),
+      }),
+    });
+    await loadAll();
+    showMessage("modalMsg", "ok", "Hospital capacity updated.");
+  } catch (err) {
+    showMessage("modalMsg", "error", err.message);
+  }
+});
+
+document.getElementById("bloodForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const bg = document.getElementById("edBloodGroup").value;
+  showMessage("modalMsg", "info", "Saving blood stock...");
+  try {
+    await apiFetch(
+      `/api/hospitals/${encodeURIComponent(editingHospitalId)}/blood/${encodeURIComponent(bg)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify({
+          units_available: Number(document.getElementById("edBloodUnits").value),
+        }),
+      }
+    );
+    await loadAll();
+    showMessage("modalMsg", "ok", `Updated ${bg} blood stock.`);
+  } catch (err) {
+    showMessage("modalMsg", "error", err.message);
+  }
+});
+
+document.getElementById("modalDoctorsList").addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-toggle-doc]");
+  if (!btn) return;
+  showMessage("modalMsg", "info", "Updating doctor status...");
+  try {
+    await apiFetch(
+      `/api/hospitals/${encodeURIComponent(editingHospitalId)}/doctors/${encodeURIComponent(btn.dataset.toggleDoc)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ is_available: btn.dataset.next === "true" }),
+      }
+    );
+    await loadAll();
+    const h = hospitalsCache.find((x) => x.id === editingHospitalId);
+    if (h) renderModalDoctors(h);
+    showMessage("modalMsg", "ok", "Doctor availability updated.");
+  } catch (err) {
+    showMessage("modalMsg", "error", err.message);
+  }
+});
+
+document.getElementById("addDoctorForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  showMessage("modalMsg", "info", "Adding doctor...");
+  try {
+    await apiFetch(`/api/hospitals/${encodeURIComponent(editingHospitalId)}/doctors`, {
+      method: "POST",
+      body: JSON.stringify({
+        full_name: document.getElementById("newDocName").value.trim(),
+        specialty: document.getElementById("newDocSpec").value,
+        is_available: true,
+      }),
+    });
+    document.getElementById("newDocName").value = "";
+    await loadAll();
+    const h = hospitalsCache.find((x) => x.id === editingHospitalId);
+    if (h) renderModalDoctors(h);
+    showMessage("modalMsg", "ok", "Doctor added.");
+  } catch (err) {
+    showMessage("modalMsg", "error", err.message);
+  }
+});
+
+document.getElementById("equipForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  showMessage("modalMsg", "info", "Saving equipment...");
+  try {
+    await apiFetch(`/api/hospitals/${encodeURIComponent(editingHospitalId)}/equipment`, {
+      method: "PUT",
+      body: JSON.stringify({
+        equipment_name: document.getElementById("edEqName").value.trim(),
+        available_count: Number(document.getElementById("edEqAvail").value),
+        total_count: Number(document.getElementById("edEqTot").value),
+      }),
+    });
+    document.getElementById("edEqName").value = "";
+    await loadAll();
+    showMessage("modalMsg", "ok", "Equipment updated.");
+  } catch (err) {
+    showMessage("modalMsg", "error", err.message);
+  }
+});
+
+document.getElementById("logoutBtn").addEventListener("click", logout);
+document.getElementById("refreshBtn").addEventListener("click", loadAll);
+
+(async () => {
+  currentUser = await requireAuth(["ambulance", "doctor", "hospital_admin", "super_admin"]);
+  if (!currentUser) return;
+
+  document.getElementById("who").textContent =
+    `${currentUser.full_name || currentUser.email} · ${roleLabel(currentUser.role)}`;
+
+  if (currentUser.role === "super_admin" || currentUser.role === "hospital_admin") {
+    document.getElementById("adminLink").classList.remove("hidden");
+  }
+
+  const hints = {
+    super_admin: "Super Admin: you can view and update any hospital, or open the Admin Console.",
+    hospital_admin: "Hospital Admin: click Update on your assigned hospital to edit beds, blood, doctors, and equipment.",
+    doctor: "Doctor view: you see live hospital capacities and only cases assigned to your own hospital.",
+    ambulance: "Ambulance view: check live Chennai hospital capacities. Ambulance intake form arrives in Phase 2.",
+  };
+  document.getElementById("roleHint").textContent = hints[currentUser.role] || "";
+  document.getElementById("casesHint").textContent =
+    currentUser.role === "doctor" || currentUser.role === "hospital_admin"
+      ? "Filtered strictly to your assigned hospital (enforced by server + database Row Level Security)."
+      : "Showing active demo cases across Chennai.";
+
+  await loadAll();
+})();

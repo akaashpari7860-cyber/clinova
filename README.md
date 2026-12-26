@@ -1,0 +1,56 @@
+# Clinova — Emergency & Trauma Coordination Platform (Prototype)
+
+> **Prototype - fake data - not for real medical use**
+
+Clinova is a student prototype for coordinating ambulances and hospitals in Chennai using fake data only.
+
+## Current Progress
+- **Phase 1 (Complete):** Project setup, Supabase Postgres schema + Row Level Security, 5 fake Chennai hospitals seed data, role-based logins, live capacity dashboard (ICU beds, trauma beds, operating rooms, ventilators), hospital resource updates, super admin user/hospital management, and patient login linking + My Care timeline.
+
+## Tech Stack (100% Free Tier)
+- **Backend:** Python + FastAPI
+- **Database & Auth:** Supabase (Postgres, Auth, Row Level Security)
+- **Frontend:** Plain HTML, CSS, JavaScript (served by FastAPI)
+
+## How to Run Locally (Windows PowerShell)
+
+### 1. Set up Python environment
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+### 2. Configure `.env` (for Real Supabase Mode)
+1. Copy `.env.example` to `.env`:
+   ```powershell
+   Copy-Item .env.example .env
+   ```
+2. Open `.env` and fill in your free Supabase keys (`SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`).
+3. Keep `CLINOVA_DEMO_MODE=false`.
+4. Never commit `.env` to git and never paste secret keys into chat.
+
+### 3. Run SQL files in Supabase (in order)
+Open your Supabase project → **SQL Editor**, and run these files in order:
+1. `sql/01_schema.sql`
+2. `sql/02_rls.sql`
+3. `sql/03_seed_chennai.sql`
+4. Sign up once on the website (this creates a `patient` account), then run `sql/04_bootstrap_super_admin.sql` (with your email) to promote yourself to `super_admin`.
+
+### 4. Start the website
+```powershell
+.\.venv\Scripts\uvicorn.exe backend.main:app --reload --port 8000
+```
+Open: **http://127.0.0.1:8000**
+
+### Optional: Quick Offline Demo Mode (No Supabase Needed Yet)
+```powershell
+$env:CLINOVA_DEMO_MODE="true"
+.\.venv\Scripts\uvicorn.exe backend.main:app --port 8000
+```
+Demo password for all fake demo buttons on the login page: `DemoPass123!`.
+
+## Run Automated Tests
+```powershell
+.\.venv\Scripts\pytest.exe -v
+```

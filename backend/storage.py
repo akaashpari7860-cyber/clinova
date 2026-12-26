@@ -1,0 +1,1150 @@
+"""Data access layer for Clinova.
+
+Two backends implement the exact same interface:
+1. SupabaseStore: connects to Supabase Auth + Postgres REST (PostgREST).
+   Every user query passes the user's own JWT so Postgres Row Level Security
+   runs on every request in addition to FastAPI role checks.
+2. DemoStore: in-memory store seeded with the exact same 5 fake Chennai
+   hospitals and enforcing the same role/hospital scoping rules. Used ONLY
+   for automated pytest suites or when CLINOVA_DEMO_MODE=true.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import secrets
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Optional
+
+import httpx
+from fastapi import HTTPException
+
+from backend.config import Settings
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _hash_pw(password: str, salt: str) -> str:
+    return hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 100_000).hex()
+
+
+class DataStore:
+    """Common interface for SupabaseStore and DemoStore."""
+
+    mode: str = "unknown"
+
+    def signup_patient(self, email: str, password: str, full_name: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def login(self, email: str, password: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def get_user_from_token(self, token: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def list_hospitals(self, user: dict[str, Any], token: str) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    def create_hospital(self, payload: dict[str, Any], user: dict[str, Any], token: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def update_hospital_capacity(
+        self, hospital_id: str, payload: dict[str, Any], user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def update_blood(
+        self, hospital_id: str, blood_group: str, units_available: int, user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def create_doctor(
+        self, hospital_id: str, payload: dict[str, Any], user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def update_doctor(
+        self, hospital_id: str, doctor_id: str, is_available: bool, user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def upsert_equipment(
+        self, hospital_id: str, payload: dict[str, Any], user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def list_users(self, user: dict[str, Any], token: str) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    def create_staff_user(
+        self, payload: dict[str, Any], user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def update_user_role(
+        self, target_user_id: str, payload: dict[str, Any], user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def list_cases(self, user: dict[str, Any], token: str) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    def link_patient_to_case(
+        self, patient_email: str, case_id: str, user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def get_patient_portal(self, user: dict[str, Any], token: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+
+# =====================================================================
+# 1. Real Supabase Backend (Auth + PostgREST with user JWT -> real RLS)
+# =====================================================================
+class SupabaseStore(DataStore):
+    mode = "supabase"
+
+    def __init__(self, settings: Settings) -> None:
+        self.url = settings.supabase_url
+        self.anon_key = settings.supabase_anon_key
+        self.service_key = settings.supabase_service_role_key
+        self.timeout = 12.0
+
+    def _user_headers(self, token: str, prefer: Optional[str] = None) -> dict[str, str]:
+        headers = {
+            "apikey": self.anon_key,
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        }
+        if prefer:
+            headers["Prefer"] = prefer
+        return headers
+
+    def _service_headers(self, prefer: Optional[str] = None) -> dict[str, str]:
+        if not self.service_key or "your-supabase" in self.service_key:
+            raise HTTPException(
+                503,
+                "SUPABASE_SERVICE_ROLE_KEY is not set in .env. Needed for super admin user creation.",
+            )
+        headers = {
+            "apikey": self.service_key,
+            "Authorization": f"Bearer {self.service_key}",
+            "Content-Type": "application/json",
+        }
+        if prefer:
+            headers["Prefer"] = prefer
+        return headers
+
+    def _handle_response(self, resp: httpx.Response, fallback_msg: str) -> Any:
+        if resp.status_code >= 400:
+            detail = fallback_msg
+            try:
+                body = resp.json()
+                detail = (
+                    body.get("msg")
+                    or body.get("error_description")
+                    or body.get("message")
+                    or body.get("error")
+                    or fallback_msg
+                )
+            except Exception:
+                pass
+            if resp.status_code in (401, 403):
+                raise HTTPException(resp.status_code, detail)
+            if resp.status_code == 404:
+                raise HTTPException(404, detail)
+            if resp.status_code == 409:
+                raise HTTPException(409, detail)
+            raise HTTPException(400 if resp.status_code < 500 else 502, detail)
+        if not resp.content:
+            return None
+        return resp.json()
+
+    def signup_patient(self, email: str, password: str, full_name: str) -> dict[str, Any]:
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.post(
+                f"{self.url}/auth/v1/signup",
+                headers={"apikey": self.anon_key, "Content-Type": "application/json"},
+                json={"email": email, "password": password, "data": {"full_name": full_name}},
+            )
+            data = self._handle_response(resp, "Could not sign up. Please check email and password.")
+
+        access_token = data.get("access_token")
+        user_obj = data.get("user") or {}
+        if not access_token:
+            return {
+                "requires_email_confirmation": True,
+                "message": "Account created as Patient. Please check your email to confirm before logging in.",
+                "user": {
+                    "id": user_obj.get("id", ""),
+                    "email": email,
+                    "full_name": full_name,
+                    "role": "patient",
+                    "hospital_id": None,
+                },
+            }
+
+        profile = self.get_user_from_token(access_token)
+        return {
+            "requires_email_confirmation": False,
+            "access_token": access_token,
+            "user": profile,
+        }
+
+    def login(self, email: str, password: str) -> dict[str, Any]:
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.post(
+                f"{self.url}/auth/v1/token?grant_type=password",
+                headers={"apikey": self.anon_key, "Content-Type": "application/json"},
+                json={"email": email, "password": password},
+            )
+            data = self._handle_response(resp, "Invalid email or password.")
+        token = data.get("access_token")
+        if not token:
+            raise HTTPException(401, "Login did not return an access token.")
+        profile = self.get_user_from_token(token)
+        return {"access_token": token, "user": profile}
+
+    def get_user_from_token(self, token: str) -> dict[str, Any]:
+        with httpx.Client(timeout=self.timeout) as client:
+            user_resp = client.get(
+                f"{self.url}/auth/v1/user",
+                headers={"apikey": self.anon_key, "Authorization": f"Bearer {token}"},
+            )
+            if user_resp.status_code != 200:
+                raise HTTPException(401, "Your session expired. Please log in again.")
+            auth_user = user_resp.json()
+            uid = auth_user.get("id")
+            if not uid:
+                raise HTTPException(401, "Invalid user token.")
+
+            prof_resp = client.get(
+                f"{self.url}/rest/v1/profiles",
+                headers=self._user_headers(token),
+                params={"id": f"eq.{uid}", "select": "id,email,full_name,role,hospital_id"},
+            )
+            rows = self._handle_response(prof_resp, "Could not load user profile.")
+            if not rows:
+                raise HTTPException(
+                    403,
+                    "No profile row found for this account. Make sure sql/01_schema.sql ran in Supabase.",
+                )
+            return rows[0]
+
+    def list_hospitals(self, user: dict[str, Any], token: str) -> list[dict[str, Any]]:
+        with httpx.Client(timeout=self.timeout) as client:
+            h_resp = client.get(
+                f"{self.url}/rest/v1/hospitals",
+                headers=self._user_headers(token),
+                params={"order": "name.asc", "select": "*"},
+            )
+            hospitals = self._handle_response(h_resp, "Could not load hospitals.")
+
+            b_resp = client.get(
+                f"{self.url}/rest/v1/blood_inventory",
+                headers=self._user_headers(token),
+                params={"order": "blood_group.asc", "select": "*"},
+            )
+            blood_rows = self._handle_response(b_resp, "Could not load blood inventory.")
+
+            d_resp = client.get(
+                f"{self.url}/rest/v1/doctors",
+                headers=self._user_headers(token),
+                params={"order": "full_name.asc", "select": "*"},
+            )
+            doc_rows = self._handle_response(d_resp, "Could not load doctors.")
+
+            e_resp = client.get(
+                f"{self.url}/rest/v1/equipment",
+                headers=self._user_headers(token),
+                params={"order": "equipment_name.asc", "select": "*"},
+            )
+            eq_rows = self._handle_response(e_resp, "Could not load equipment.")
+
+        blood_by_h: dict[str, list[dict[str, Any]]] = {}
+        for row in blood_rows:
+            blood_by_h.setdefault(row["hospital_id"], []).append(row)
+        doc_by_h: dict[str, list[dict[str, Any]]] = {}
+        for row in doc_rows:
+            doc_by_h.setdefault(row["hospital_id"], []).append(row)
+        eq_by_h: dict[str, list[dict[str, Any]]] = {}
+        for row in eq_rows:
+            eq_by_h.setdefault(row["hospital_id"], []).append(row)
+
+        for h in hospitals:
+            h["blood_inventory"] = blood_by_h.get(h["id"], [])
+            h["doctors"] = doc_by_h.get(h["id"], [])
+            h["equipment"] = eq_by_h.get(h["id"], [])
+        return hospitals
+
+    def create_hospital(self, payload: dict[str, Any], user: dict[str, Any], token: str) -> dict[str, Any]:
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.post(
+                f"{self.url}/rest/v1/hospitals",
+                headers=self._user_headers(token, prefer="return=representation"),
+                json=payload,
+            )
+            rows = self._handle_response(resp, "Could not create hospital.")
+            created = rows[0]
+            # Seed zero blood rows for all 8 blood groups so admin can update them easily
+            blood_seed = [
+                {"hospital_id": created["id"], "blood_group": bg, "units_available": 0}
+                for bg in ("O-", "O+", "A-", "A+", "B-", "B+", "AB-", "AB+")
+            ]
+            client.post(
+                f"{self.url}/rest/v1/blood_inventory",
+                headers=self._user_headers(token),
+                json=blood_seed,
+            )
+            created["blood_inventory"] = blood_seed
+            created["doctors"] = []
+            created["equipment"] = []
+            return created
+
+    def update_hospital_capacity(
+        self, hospital_id: str, payload: dict[str, Any], user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.patch(
+                f"{self.url}/rest/v1/hospitals",
+                headers=self._user_headers(token, prefer="return=representation"),
+                params={"id": f"eq.{hospital_id}"},
+                json=payload,
+            )
+            rows = self._handle_response(resp, "Could not update hospital capacity.")
+            if not rows:
+                raise HTTPException(404, "Hospital not found or access denied.")
+            return rows[0]
+
+    def update_blood(
+        self, hospital_id: str, blood_group: str, units_available: int, user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.post(
+                f"{self.url}/rest/v1/blood_inventory",
+                headers=self._user_headers(
+                    token, prefer="resolution=merge-duplicates,return=representation"
+                ),
+                params={"on_conflict": "hospital_id,blood_group"},
+                json={
+                    "hospital_id": hospital_id,
+                    "blood_group": blood_group,
+                    "units_available": units_available,
+                },
+            )
+            rows = self._handle_response(resp, "Could not update blood stock.")
+            return rows[0]
+
+    def create_doctor(
+        self, hospital_id: str, payload: dict[str, Any], user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        body = {**payload, "hospital_id": hospital_id}
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.post(
+                f"{self.url}/rest/v1/doctors",
+                headers=self._user_headers(token, prefer="return=representation"),
+                json=body,
+            )
+            rows = self._handle_response(resp, "Could not add doctor.")
+            return rows[0]
+
+    def update_doctor(
+        self, hospital_id: str, doctor_id: str, is_available: bool, user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.patch(
+                f"{self.url}/rest/v1/doctors",
+                headers=self._user_headers(token, prefer="return=representation"),
+                params={"id": f"eq.{doctor_id}", "hospital_id": f"eq.{hospital_id}"},
+                json={"is_available": is_available},
+            )
+            rows = self._handle_response(resp, "Could not update doctor availability.")
+            if not rows:
+                raise HTTPException(404, "Doctor not found in this hospital.")
+            return rows[0]
+
+    def upsert_equipment(
+        self, hospital_id: str, payload: dict[str, Any], user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        body = {**payload, "hospital_id": hospital_id}
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.post(
+                f"{self.url}/rest/v1/equipment",
+                headers=self._user_headers(
+                    token, prefer="resolution=merge-duplicates,return=representation"
+                ),
+                params={"on_conflict": "hospital_id,equipment_name"},
+                json=body,
+            )
+            rows = self._handle_response(resp, "Could not update equipment.")
+            return rows[0]
+
+    def list_users(self, user: dict[str, Any], token: str) -> list[dict[str, Any]]:
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.get(
+                f"{self.url}/rest/v1/profiles",
+                headers=self._user_headers(token),
+                params={
+                    "order": "created_at.desc",
+                    "select": "id,email,full_name,role,hospital_id,created_at",
+                },
+            )
+            return self._handle_response(resp, "Could not load users.")
+
+    def create_staff_user(
+        self, payload: dict[str, Any], user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        with httpx.Client(timeout=self.timeout) as client:
+            auth_resp = client.post(
+                f"{self.url}/auth/v1/admin/users",
+                headers=self._service_headers(),
+                json={
+                    "email": payload["email"],
+                    "password": payload["password"],
+                    "email_confirm": True,
+                    "user_metadata": {"full_name": payload["full_name"]},
+                },
+            )
+            created_auth = self._handle_response(auth_resp, "Could not create staff user.")
+            new_uid = created_auth["id"]
+
+            # Update role and hospital_id using caller's super_admin JWT (RLS allows super_admin)
+            prof_resp = client.patch(
+                f"{self.url}/rest/v1/profiles",
+                headers=self._user_headers(token, prefer="return=representation"),
+                params={"id": f"eq.{new_uid}"},
+                json={
+                    "full_name": payload["full_name"],
+                    "role": payload["role"],
+                    "hospital_id": payload.get("hospital_id"),
+                },
+            )
+            rows = self._handle_response(prof_resp, "User created but role assignment failed.")
+            return rows[0]
+
+    def update_user_role(
+        self, target_user_id: str, payload: dict[str, Any], user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        update_data: dict[str, Any] = {
+            "role": payload["role"],
+            "hospital_id": payload.get("hospital_id"),
+        }
+        if payload.get("full_name"):
+            update_data["full_name"] = payload["full_name"]
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.patch(
+                f"{self.url}/rest/v1/profiles",
+                headers=self._user_headers(token, prefer="return=representation"),
+                params={"id": f"eq.{target_user_id}"},
+                json=update_data,
+            )
+            rows = self._handle_response(resp, "Could not update user role.")
+            if not rows:
+                raise HTTPException(404, "User not found.")
+            return rows[0]
+
+    def list_cases(self, user: dict[str, Any], token: str) -> list[dict[str, Any]]:
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.get(
+                f"{self.url}/rest/v1/emergency_cases",
+                headers=self._user_headers(token),
+                params={"order": "created_at.desc", "select": "*"},
+            )
+            return self._handle_response(resp, "Could not load emergency cases.")
+
+    def link_patient_to_case(
+        self, patient_email: str, case_id: str, user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        with httpx.Client(timeout=self.timeout) as client:
+            prof_resp = client.get(
+                f"{self.url}/rest/v1/profiles",
+                headers=self._user_headers(token),
+                params={"email": f"eq.{patient_email}", "select": "id,email,role,full_name"},
+            )
+            profs = self._handle_response(prof_resp, "Could not look up patient user.")
+            if not profs:
+                raise HTTPException(404, f"No user found with email '{patient_email}'.")
+            target = profs[0]
+            if target["role"] != "patient":
+                raise HTTPException(
+                    400,
+                    f"Account '{patient_email}' has role '{target['role']}'. Only 'patient' logins can be linked.",
+                )
+
+            case_resp = client.patch(
+                f"{self.url}/rest/v1/emergency_cases",
+                headers=self._user_headers(token, prefer="return=representation"),
+                params={"id": f"eq.{case_id}"},
+                json={"patient_user_id": target["id"]},
+            )
+            updated = self._handle_response(case_resp, "Could not link patient record.")
+            if not updated:
+                raise HTTPException(404, "Case not found or you do not have permission for this case.")
+
+            client.post(
+                f"{self.url}/rest/v1/case_events",
+                headers=self._user_headers(token),
+                json={
+                    "case_id": case_id,
+                    "hospital_id": updated[0].get("assigned_hospital_id"),
+                    "step_name": "PATIENT_LINK",
+                    "status": "ok",
+                    "message": f"Patient portal login ({patient_email}) linked by admin.",
+                    "actor_id": user["id"],
+                },
+            )
+            return {"ok": True, "case": updated[0], "patient_email": patient_email}
+
+    def get_patient_portal(self, user: dict[str, Any], token: str) -> dict[str, Any]:
+        with httpx.Client(timeout=self.timeout) as client:
+            c_resp = client.get(
+                f"{self.url}/rest/v1/emergency_cases",
+                headers=self._user_headers(token),
+                params={
+                    "patient_user_id": f"eq.{user['id']}",
+                    "order": "created_at.desc",
+                    "select": "*",
+                },
+            )
+            cases = self._handle_response(c_resp, "Could not load your patient record.")
+            if not cases:
+                return {"linked": False}
+            case = cases[0]
+            hospital = None
+            if case.get("assigned_hospital_id"):
+                h_resp = client.get(
+                    f"{self.url}/rest/v1/hospitals",
+                    headers=self._user_headers(token),
+                    params={
+                        "id": f"eq.{case['assigned_hospital_id']}",
+                        "select": "id,name,area,address,phone",
+                    },
+                )
+                h_rows = self._handle_response(h_resp, "Could not load hospital info.")
+                hospital = h_rows[0] if h_rows else None
+
+            e_resp = client.get(
+                f"{self.url}/rest/v1/case_events",
+                headers=self._user_headers(token),
+                params={
+                    "case_id": f"eq.{case['id']}",
+                    "order": "created_at.desc",
+                    "select": "*",
+                },
+            )
+            events = self._handle_response(e_resp, "Could not load care timeline.")
+            return {
+                "linked": True,
+                "case": case,
+                "hospital": hospital,
+                "events": events,
+            }
+
+
+# =====================================================================
+# 2. Local Demo / Test Store (Exact mirror of Chennai seed + RLS rules)
+# =====================================================================
+def _seed_demo_state() -> dict[str, Any]:
+    now = utc_now_iso()
+    h1 = "11111111-1111-4111-8111-111111111101"
+    h2 = "11111111-1111-4111-8111-111111111102"
+    h3 = "11111111-1111-4111-8111-111111111103"
+    h4 = "11111111-1111-4111-8111-111111111104"
+    h5 = "11111111-1111-4111-8111-111111111105"
+
+    hospitals = {
+        h1: {
+            "id": h1,
+            "name": "Guindy Trauma Care Center (Demo)",
+            "area": "Guindy, Chennai",
+            "address": "42 Mount Road (Fake Address), Guindy, Chennai 600032",
+            "phone": "044-0000-1001",
+            "lat": 13.0067,
+            "lng": 80.2206,
+            "icu_beds_total": 6,
+            "icu_beds_available": 3,
+            "trauma_beds_total": 10,
+            "trauma_beds_available": 5,
+            "operating_rooms_total": 4,
+            "operating_rooms_available": 2,
+            "ventilators_total": 8,
+            "ventilators_available": 4,
+            "is_active": True,
+            "updated_at": now,
+            "created_at": now,
+        },
+        h2: {
+            "id": h2,
+            "name": "Adyar Metro Emergency Hospital (Demo)",
+            "area": "Adyar, Chennai",
+            "address": "18 Sardar Patel Rd (Fake Address), Adyar, Chennai 600020",
+            "phone": "044-0000-1002",
+            "lat": 13.0012,
+            "lng": 80.2565,
+            "icu_beds_total": 8,
+            "icu_beds_available": 5,
+            "trauma_beds_total": 12,
+            "trauma_beds_available": 7,
+            "operating_rooms_total": 5,
+            "operating_rooms_available": 3,
+            "ventilators_total": 10,
+            "ventilators_available": 6,
+            "is_active": True,
+            "updated_at": now,
+            "created_at": now,
+        },
+        h3: {
+            "id": h3,
+            "name": "Anna Nagar Acute Care Hospital (Demo)",
+            "area": "Anna Nagar, Chennai",
+            "address": "90 2nd Avenue (Fake Address), Anna Nagar, Chennai 600040",
+            "phone": "044-0000-1003",
+            "lat": 13.0850,
+            "lng": 80.2101,
+            "icu_beds_total": 5,
+            "icu_beds_available": 2,
+            "trauma_beds_total": 8,
+            "trauma_beds_available": 4,
+            "operating_rooms_total": 3,
+            "operating_rooms_available": 2,
+            "ventilators_total": 6,
+            "ventilators_available": 3,
+            "is_active": True,
+            "updated_at": now,
+            "created_at": now,
+        },
+        h4: {
+            "id": h4,
+            "name": "Velachery City Trauma Institute (Demo)",
+            "area": "Velachery, Chennai",
+            "address": "15 Bypass Road (Fake Address), Velachery, Chennai 600042",
+            "phone": "044-0000-1004",
+            "lat": 12.9815,
+            "lng": 80.2180,
+            "icu_beds_total": 4,
+            "icu_beds_available": 1,
+            "trauma_beds_total": 6,
+            "trauma_beds_available": 3,
+            "operating_rooms_total": 2,
+            "operating_rooms_available": 1,
+            "ventilators_total": 5,
+            "ventilators_available": 2,
+            "is_active": True,
+            "updated_at": now,
+            "created_at": now,
+        },
+        h5: {
+            "id": h5,
+            "name": "T. Nagar General & Cardiac Center (Demo)",
+            "area": "T. Nagar, Chennai",
+            "address": "77 North Usman Rd (Fake Address), T. Nagar, Chennai 600017",
+            "phone": "044-0000-1005",
+            "lat": 13.0418,
+            "lng": 80.2341,
+            "icu_beds_total": 7,
+            "icu_beds_available": 4,
+            "trauma_beds_total": 9,
+            "trauma_beds_available": 6,
+            "operating_rooms_total": 4,
+            "operating_rooms_available": 2,
+            "ventilators_total": 9,
+            "ventilators_available": 5,
+            "is_active": True,
+            "updated_at": now,
+            "created_at": now,
+        },
+    }
+
+    blood_map = {
+        h1: {"O-": 4, "O+": 8, "A-": 2, "A+": 6, "B-": 1, "B+": 5, "AB-": 1, "AB+": 3},
+        h2: {"O-": 6, "O+": 10, "A-": 3, "A+": 7, "B-": 2, "B+": 8, "AB-": 2, "AB+": 4},
+        h3: {"O-": 0, "O+": 5, "A-": 2, "A+": 4, "B-": 0, "B+": 6, "AB-": 0, "AB+": 2},
+        h4: {"O-": 2, "O+": 4, "A-": 0, "A+": 3, "B-": 1, "B+": 4, "AB-": 0, "AB+": 1},
+        h5: {"O-": 3, "O+": 9, "A-": 2, "A+": 5, "B-": 2, "B+": 7, "AB-": 1, "AB+": 3},
+    }
+    blood_inventory: list[dict[str, Any]] = []
+    for hid, groups in blood_map.items():
+        for bg, units in groups.items():
+            blood_inventory.append(
+                {
+                    "id": str(uuid.uuid4()),
+                    "hospital_id": hid,
+                    "blood_group": bg,
+                    "units_available": units,
+                    "updated_at": now,
+                }
+            )
+
+    doctors = [
+        {"id": "22222222-2222-4222-8222-222222222101", "hospital_id": h1, "full_name": "Dr. Karthik Subramanian (Demo)", "specialty": "Trauma Surgeon", "is_available": True, "updated_at": now},
+        {"id": "22222222-2222-4222-8222-222222222102", "hospital_id": h1, "full_name": "Dr. Priya Natarajan (Demo)", "specialty": "Neurosurgeon", "is_available": True, "updated_at": now},
+        {"id": "22222222-2222-4222-8222-222222222103", "hospital_id": h1, "full_name": "Dr. Arun Velu (Demo)", "specialty": "Emergency Physician", "is_available": True, "updated_at": now},
+        {"id": "22222222-2222-4222-8222-222222222201", "hospital_id": h2, "full_name": "Dr. Lakshmi Narayanan (Demo)", "specialty": "Trauma Surgeon", "is_available": True, "updated_at": now},
+        {"id": "22222222-2222-4222-8222-222222222202", "hospital_id": h2, "full_name": "Dr. Sanjay Krishnan (Demo)", "specialty": "Cardiologist", "is_available": True, "updated_at": now},
+        {"id": "22222222-2222-4222-8222-222222222203", "hospital_id": h2, "full_name": "Dr. Deepa Ramesh (Demo)", "specialty": "Burn Specialist", "is_available": True, "updated_at": now},
+        {"id": "22222222-2222-4222-8222-222222222204", "hospital_id": h2, "full_name": "Dr. Vikram Mohan (Demo)", "specialty": "Emergency Physician", "is_available": True, "updated_at": now},
+        {"id": "22222222-2222-4222-8222-222222222301", "hospital_id": h3, "full_name": "Dr. Revathi Sankar (Demo)", "specialty": "Trauma Surgeon", "is_available": True, "updated_at": now},
+        {"id": "22222222-2222-4222-8222-222222222302", "hospital_id": h3, "full_name": "Dr. Naveen Balaji (Demo)", "specialty": "Orthopedic Surgeon", "is_available": True, "updated_at": now},
+        {"id": "22222222-2222-4222-8222-222222222303", "hospital_id": h3, "full_name": "Dr. Divya Prasad (Demo)", "specialty": "Emergency Physician", "is_available": True, "updated_at": now},
+        {"id": "22222222-2222-4222-8222-222222222401", "hospital_id": h4, "full_name": "Dr. Suresh Kumar (Demo)", "specialty": "Trauma Surgeon", "is_available": True, "updated_at": now},
+        {"id": "22222222-2222-4222-8222-222222222402", "hospital_id": h4, "full_name": "Dr. Anitha Raj (Demo)", "specialty": "Emergency Physician", "is_available": True, "updated_at": now},
+        {"id": "22222222-2222-4222-8222-222222222403", "hospital_id": h4, "full_name": "Dr. Manoj Selvam (Demo)", "specialty": "Orthopedic Surgeon", "is_available": False, "updated_at": now},
+        {"id": "22222222-2222-4222-8222-222222222501", "hospital_id": h5, "full_name": "Dr. Kavitha Venkat (Demo)", "specialty": "Cardiologist", "is_available": True, "updated_at": now},
+        {"id": "22222222-2222-4222-8222-222222222502", "hospital_id": h5, "full_name": "Dr. Hariharan Iyer (Demo)", "specialty": "Neurosurgeon", "is_available": True, "updated_at": now},
+        {"id": "22222222-2222-4222-8222-222222222503", "hospital_id": h5, "full_name": "Dr. Meenakshi Sundaram (Demo)", "specialty": "Trauma Surgeon", "is_available": True, "updated_at": now},
+        {"id": "22222222-2222-4222-8222-222222222504", "hospital_id": h5, "full_name": "Dr. Rajeshwari Devi (Demo)", "specialty": "Emergency Physician", "is_available": True, "updated_at": now},
+    ]
+
+    equipment = [
+        {"id": str(uuid.uuid4()), "hospital_id": h1, "equipment_name": "CT Scanner", "total_count": 2, "available_count": 1, "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h1, "equipment_name": "Defibrillator", "total_count": 6, "available_count": 4, "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h1, "equipment_name": "Portable X-Ray", "total_count": 3, "available_count": 2, "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h2, "equipment_name": "CT Scanner", "total_count": 2, "available_count": 2, "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h2, "equipment_name": "MRI", "total_count": 1, "available_count": 1, "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h2, "equipment_name": "Defibrillator", "total_count": 8, "available_count": 6, "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h3, "equipment_name": "CT Scanner", "total_count": 1, "available_count": 1, "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h3, "equipment_name": "Defibrillator", "total_count": 5, "available_count": 3, "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h3, "equipment_name": "Portable X-Ray", "total_count": 2, "available_count": 2, "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h4, "equipment_name": "CT Scanner", "total_count": 1, "available_count": 1, "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h4, "equipment_name": "Defibrillator", "total_count": 4, "available_count": 2, "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h5, "equipment_name": "CT Scanner", "total_count": 2, "available_count": 2, "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h5, "equipment_name": "Cath Lab", "total_count": 2, "available_count": 1, "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h5, "equipment_name": "Defibrillator", "total_count": 7, "available_count": 5, "updated_at": now},
+    ]
+
+    cases = {
+        "33333333-3333-4333-8333-333333333101": {
+            "id": "33333333-3333-4333-8333-333333333101",
+            "case_code": "CLN-DEMO-001",
+            "patient_user_id": None,
+            "patient_name": "Ravi Kumar (Fake Demo Patient)",
+            "age": 34,
+            "sex": "male",
+            "is_pregnant": False,
+            "injury_type": "Road Traffic Accident",
+            "injury_notes": "Fake demo record for testing patient portal linking.",
+            "needs_blood": True,
+            "blood_group": "O+",
+            "allergies": "Penicillin",
+            "pickup_address": "Kathipara Junction, Chennai",
+            "pickup_lat": 13.0076,
+            "pickup_lng": 80.2055,
+            "calculated_severity": "high",
+            "final_severity": "high",
+            "assigned_hospital_id": h1,
+            "match_reason": "Seeded demo case assigned to Guindy Trauma Care Center (Demo)",
+            "status": "en_route",
+            "created_at": now,
+            "updated_at": now,
+        },
+        "33333333-3333-4333-8333-333333333102": {
+            "id": "33333333-3333-4333-8333-333333333102",
+            "case_code": "CLN-DEMO-002",
+            "patient_user_id": None,
+            "patient_name": "Meena Sundaram (Fake Demo Patient)",
+            "age": 48,
+            "sex": "female",
+            "is_pregnant": False,
+            "injury_type": "Chest Pain / Cardiac",
+            "injury_notes": "Fake demo record for testing patient portal linking.",
+            "needs_blood": False,
+            "blood_group": "A+",
+            "allergies": "None known",
+            "pickup_address": "Pondy Bazaar, T. Nagar, Chennai",
+            "pickup_lat": 13.0405,
+            "pickup_lng": 80.2337,
+            "calculated_severity": "medium",
+            "final_severity": "medium",
+            "assigned_hospital_id": h5,
+            "match_reason": "Seeded demo case assigned to T. Nagar General & Cardiac Center (Demo)",
+            "status": "accepted",
+            "created_at": now,
+            "updated_at": now,
+        },
+    }
+
+    events = [
+        {
+            "id": "44444444-4444-4444-8444-444444444101",
+            "case_id": "33333333-3333-4333-8333-333333333101",
+            "hospital_id": h1,
+            "step_name": "TRIAGE",
+            "status": "warn",
+            "message": "Seeded demo case marked HIGH priority for prototype testing.",
+            "created_at": now,
+        },
+        {
+            "id": "44444444-4444-4444-8444-444444444102",
+            "case_id": "33333333-3333-4333-8333-333333333101",
+            "hospital_id": h1,
+            "step_name": "ROUTING",
+            "status": "ok",
+            "message": "Assigned to Guindy Trauma Care Center (Demo) — ICU bed & Trauma Surgeon available.",
+            "created_at": now,
+        },
+        {
+            "id": "44444444-4444-4444-8444-444444444201",
+            "case_id": "33333333-3333-4333-8333-333333333102",
+            "hospital_id": h5,
+            "step_name": "TRIAGE",
+            "status": "info",
+            "message": "Seeded demo case marked MEDIUM priority for prototype testing.",
+            "created_at": now,
+        },
+        {
+            "id": "44444444-4444-4444-8444-444444444202",
+            "case_id": "33333333-3333-4333-8333-333333333102",
+            "hospital_id": h5,
+            "step_name": "BOOKING",
+            "status": "ok",
+            "message": "Accepted by T. Nagar General & Cardiac Center (Demo).",
+            "created_at": now,
+        },
+    ]
+
+    users: dict[str, dict[str, Any]] = {}
+    demo_accounts = [
+        ("superadmin@clinova.demo", "DemoPass123!", "Super Admin (Demo)", "super_admin", None),
+        ("hospadmin@clinova.demo", "DemoPass123!", "Guindy Admin (Demo)", "hospital_admin", h1),
+        ("doctor@clinova.demo", "DemoPass123!", "Dr. Karthik (Demo)", "doctor", h1),
+        ("ambulance@clinova.demo", "DemoPass123!", "EMT Unit 108-A (Demo)", "ambulance", None),
+        ("patient@clinova.demo", "DemoPass123!", "Ravi Patient Login (Demo)", "patient", None),
+    ]
+    for email, pw, name, role, hid in demo_accounts:
+        uid = str(uuid.uuid5(uuid.NAMESPACE_DNS, email))
+        salt = secrets.token_hex(8)
+        users[uid] = {
+            "id": uid,
+            "email": email,
+            "full_name": name,
+            "role": role,
+            "hospital_id": hid,
+            "password_salt": salt,
+            "password_hash": _hash_pw(pw, salt),
+            "created_at": now,
+        }
+
+    return {
+        "hospitals": hospitals,
+        "blood_inventory": blood_inventory,
+        "doctors": doctors,
+        "equipment": equipment,
+        "cases": cases,
+        "events": events,
+        "users": users,
+        "tokens": {},
+    }
+
+
+class DemoStore(DataStore):
+    """In-memory store used for automated tests and offline local demo mode."""
+
+    mode = "demo"
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self.state = _seed_demo_state()
+
+    @staticmethod
+    def _public_user(u: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": u["id"],
+            "email": u["email"],
+            "full_name": u["full_name"],
+            "role": u["role"],
+            "hospital_id": u["hospital_id"],
+            "created_at": u["created_at"],
+        }
+
+    def signup_patient(self, email: str, password: str, full_name: str) -> dict[str, Any]:
+        for u in self.state["users"].values():
+            if u["email"] == email:
+                raise HTTPException(409, "An account with this email already exists.")
+        uid = str(uuid.uuid4())
+        salt = secrets.token_hex(8)
+        user_rec = {
+            "id": uid,
+            "email": email,
+            "full_name": full_name,
+            "role": "patient",  # Public signup is ALWAYS patient
+            "hospital_id": None,
+            "password_salt": salt,
+            "password_hash": _hash_pw(password, salt),
+            "created_at": utc_now_iso(),
+        }
+        self.state["users"][uid] = user_rec
+        token = f"demo-{secrets.token_urlsafe(24)}"
+        self.state["tokens"][token] = uid
+        return {
+            "requires_email_confirmation": False,
+            "access_token": token,
+            "user": self._public_user(user_rec),
+        }
+
+    def login(self, email: str, password: str) -> dict[str, Any]:
+        found = next((u for u in self.state["users"].values() if u["email"] == email), None)
+        if not found:
+            raise HTTPException(401, "Invalid email or password.")
+        if _hash_pw(password, found["password_salt"]) != found["password_hash"]:
+            raise HTTPException(401, "Invalid email or password.")
+        token = f"demo-{secrets.token_urlsafe(24)}"
+        self.state["tokens"][token] = found["id"]
+        return {"access_token": token, "user": self._public_user(found)}
+
+    def get_user_from_token(self, token: str) -> dict[str, Any]:
+        uid = self.state["tokens"].get(token)
+        if not uid or uid not in self.state["users"]:
+            raise HTTPException(401, "Your session expired. Please log in again.")
+        return self._public_user(self.state["users"][uid])
+
+    def list_hospitals(self, user: dict[str, Any], token: str) -> list[dict[str, Any]]:
+        result = []
+        for h in sorted(self.state["hospitals"].values(), key=lambda x: x["name"]):
+            item = copy.deepcopy(h)
+            item["blood_inventory"] = [
+                copy.deepcopy(b)
+                for b in self.state["blood_inventory"]
+                if b["hospital_id"] == h["id"]
+            ]
+            item["doctors"] = [
+                copy.deepcopy(d) for d in self.state["doctors"] if d["hospital_id"] == h["id"]
+            ]
+            item["equipment"] = [
+                copy.deepcopy(e) for e in self.state["equipment"] if e["hospital_id"] == h["id"]
+            ]
+            result.append(item)
+        return result
+
+    def create_hospital(self, payload: dict[str, Any], user: dict[str, Any], token: str) -> dict[str, Any]:
+        now = utc_now_iso()
+        hid = str(uuid.uuid4())
+        row = {**payload, "id": hid, "is_active": True, "created_at": now, "updated_at": now}
+        self.state["hospitals"][hid] = row
+        blood_rows = []
+        for bg in ("O-", "O+", "A-", "A+", "B-", "B+", "AB-", "AB+"):
+            b = {
+                "id": str(uuid.uuid4()),
+                "hospital_id": hid,
+                "blood_group": bg,
+                "units_available": 0,
+                "updated_at": now,
+            }
+            self.state["blood_inventory"].append(b)
+            blood_rows.append(b)
+        out = copy.deepcopy(row)
+        out["blood_inventory"] = blood_rows
+        out["doctors"] = []
+        out["equipment"] = []
+        return out
+
+    def update_hospital_capacity(
+        self, hospital_id: str, payload: dict[str, Any], user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        h = self.state["hospitals"].get(hospital_id)
+        if not h:
+            raise HTTPException(404, "Hospital not found.")
+        h.update(payload)
+        h["updated_at"] = utc_now_iso()
+        return copy.deepcopy(h)
+
+    def update_blood(
+        self, hospital_id: str, blood_group: str, units_available: int, user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        if hospital_id not in self.state["hospitals"]:
+            raise HTTPException(404, "Hospital not found.")
+        now = utc_now_iso()
+        for row in self.state["blood_inventory"]:
+            if row["hospital_id"] == hospital_id and row["blood_group"] == blood_group:
+                row["units_available"] = units_available
+                row["updated_at"] = now
+                return copy.deepcopy(row)
+        new_row = {
+            "id": str(uuid.uuid4()),
+            "hospital_id": hospital_id,
+            "blood_group": blood_group,
+            "units_available": units_available,
+            "updated_at": now,
+        }
+        self.state["blood_inventory"].append(new_row)
+        return copy.deepcopy(new_row)
+
+    def create_doctor(
+        self, hospital_id: str, payload: dict[str, Any], user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        if hospital_id not in self.state["hospitals"]:
+            raise HTTPException(404, "Hospital not found.")
+        doc = {
+            "id": str(uuid.uuid4()),
+            "hospital_id": hospital_id,
+            "full_name": payload["full_name"],
+            "specialty": payload["specialty"],
+            "is_available": payload.get("is_available", True),
+            "updated_at": utc_now_iso(),
+        }
+        self.state["doctors"].append(doc)
+        return copy.deepcopy(doc)
+
+    def update_doctor(
+        self, hospital_id: str, doctor_id: str, is_available: bool, user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        for doc in self.state["doctors"]:
+            if doc["id"] == doctor_id and doc["hospital_id"] == hospital_id:
+                doc["is_available"] = is_available
+                doc["updated_at"] = utc_now_iso()
+                return copy.deepcopy(doc)
+        raise HTTPException(404, "Doctor not found in this hospital.")
+
+    def upsert_equipment(
+        self, hospital_id: str, payload: dict[str, Any], user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        if hospital_id not in self.state["hospitals"]:
+            raise HTTPException(404, "Hospital not found.")
+        now = utc_now_iso()
+        for eq in self.state["equipment"]:
+            if (
+                eq["hospital_id"] == hospital_id
+                and eq["equipment_name"].lower() == payload["equipment_name"].lower()
+            ):
+                eq["total_count"] = payload["total_count"]
+                eq["available_count"] = payload["available_count"]
+                eq["updated_at"] = now
+                return copy.deepcopy(eq)
+        row = {
+            "id": str(uuid.uuid4()),
+            "hospital_id": hospital_id,
+            "equipment_name": payload["equipment_name"],
+            "total_count": payload["total_count"],
+            "available_count": payload["available_count"],
+            "updated_at": now,
+        }
+        self.state["equipment"].append(row)
+        return copy.deepcopy(row)
+
+    def list_users(self, user: dict[str, Any], token: str) -> list[dict[str, Any]]:
+        all_users = [self._public_user(u) for u in self.state["users"].values()]
+        if user["role"] == "super_admin":
+            return sorted(all_users, key=lambda x: x["created_at"], reverse=True)
+        if user["role"] == "hospital_admin":
+            return [
+                u
+                for u in all_users
+                if u["hospital_id"] == user["hospital_id"] or u["role"] == "patient"
+            ]
+        raise HTTPException(403, "Access denied.")
+
+    def create_staff_user(
+        self, payload: dict[str, Any], user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        for u in self.state["users"].values():
+            if u["email"] == payload["email"]:
+                raise HTTPException(409, "An account with this email already exists.")
+        if payload.get("hospital_id") and payload["hospital_id"] not in self.state["hospitals"]:
+            raise HTTPException(404, "Selected hospital does not exist.")
+        uid = str(uuid.uuid4())
+        salt = secrets.token_hex(8)
+        rec = {
+            "id": uid,
+            "email": payload["email"],
+            "full_name": payload["full_name"],
+            "role": payload["role"],
+            "hospital_id": payload.get("hospital_id"),
+            "password_salt": salt,
+            "password_hash": _hash_pw(payload["password"], salt),
+            "created_at": utc_now_iso(),
+        }
+        self.state["users"][uid] = rec
+        return self._public_user(rec)
+
+    def update_user_role(
+        self, target_user_id: str, payload: dict[str, Any], user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        rec = self.state["users"].get(target_user_id)
+        if not rec:
+            raise HTTPException(404, "User not found.")
+        if payload.get("hospital_id") and payload["hospital_id"] not in self.state["hospitals"]:
+            raise HTTPException(404, "Selected hospital does not exist.")
+        rec["role"] = payload["role"]
+        rec["hospital_id"] = payload.get("hospital_id")
+        if payload.get("full_name"):
+            rec["full_name"] = payload["full_name"]
+        return self._public_user(rec)
+
+    def list_cases(self, user: dict[str, Any], token: str) -> list[dict[str, Any]]:
+        cases = list(self.state["cases"].values())
+        role = user["role"]
+        if role in ("super_admin", "ambulance"):
+            filtered = cases
+        elif role in ("doctor", "hospital_admin"):
+            filtered = [c for c in cases if c.get("assigned_hospital_id") == user.get("hospital_id")]
+        elif role == "patient":
+            filtered = [c for c in cases if c.get("patient_user_id") == user["id"]]
+        else:
+            filtered = []
+        return copy.deepcopy(sorted(filtered, key=lambda x: x["created_at"], reverse=True))
+
+    def link_patient_to_case(
+        self, patient_email: str, case_id: str, user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        target = next(
+            (u for u in self.state["users"].values() if u["email"] == patient_email), None
+        )
+        if not target:
+            raise HTTPException(404, f"No user found with email '{patient_email}'.")
+        if target["role"] != "patient":
+            raise HTTPException(
+                400,
+                f"Account '{patient_email}' has role '{target['role']}'. Only 'patient' logins can be linked.",
+            )
+        case = self.state["cases"].get(case_id)
+        if not case:
+            raise HTTPException(404, "Emergency case not found.")
+        if user["role"] == "hospital_admin" and case.get("assigned_hospital_id") != user.get("hospital_id"):
+            raise HTTPException(403, "Hospital admin can only link cases assigned to their own hospital.")
+        case["patient_user_id"] = target["id"]
+        case["updated_at"] = utc_now_iso()
+        self.state["events"].append(
+            {
+                "id": str(uuid.uuid4()),
+                "case_id": case_id,
+                "hospital_id": case.get("assigned_hospital_id"),
+                "step_name": "PATIENT_LINK",
+                "status": "ok",
+                "message": f"Patient portal login ({patient_email}) linked by admin.",
+                "created_at": utc_now_iso(),
+            }
+        )
+        return {"ok": True, "case": copy.deepcopy(case), "patient_email": patient_email}
+
+    def get_patient_portal(self, user: dict[str, Any], token: str) -> dict[str, Any]:
+        linked_cases = [
+            c for c in self.state["cases"].values() if c.get("patient_user_id") == user["id"]
+        ]
+        if not linked_cases:
+            return {"linked": False}
+        case = sorted(linked_cases, key=lambda x: x["created_at"], reverse=True)[0]
+        hosp = None
+        if case.get("assigned_hospital_id") and case["assigned_hospital_id"] in self.state["hospitals"]:
+            h = self.state["hospitals"][case["assigned_hospital_id"]]
+            hosp = {
+                "id": h["id"],
+                "name": h["name"],
+                "area": h["area"],
+                "address": h["address"],
+                "phone": h["phone"],
+            }
+        events = [
+            copy.deepcopy(e) for e in self.state["events"] if e["case_id"] == case["id"]
+        ]
+        events.sort(key=lambda x: x["created_at"], reverse=True)
+        return {
+            "linked": True,
+            "case": copy.deepcopy(case),
+            "hospital": hosp,
+            "events": events,
+        }

@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clinova — My Care Record</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="prototype-banner">Prototype - fake data - not for real medical use</div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">+</div>
+      <div>
+        <h1>Clinova · My Care</h1>
+        <small id="who">Loading account...</small>
+      </div>
+    </div>
+    <div class="nav-actions">
+      <button type="button" class="btn-secondary btn-sm" id="refreshBtn">Refresh</button>
+      <button type="button" class="btn-secondary btn-sm" id="logoutBtn">Log Out</button>
+    </div>
+  </header>
+
+  <main class="container" style="max-width:760px">
+    <div id="patientError"></div>
+
+    <section class="card">
+      <h2>My Emergency Record</h2>
+      <div id="caseCard"><p class="muted">Loading your record...</p></div>
+    </section>
+
+    <section class="card">
+      <h2>My Care Timeline</h2>
+      <p class="muted">Each automated check and status update appears here in order.</p>
+      <div id="timeline"><p class="muted">Loading timeline...</p></div>
+    </section>
+  </main>
+
+  <script src="common.js"></script>
+  <script>
+    async function loadPatientPortal() {
+      showMessage("patientError", "", "");
+      const caseBox = document.getElementById("caseCard");
+      const tlBox = document.getElementById("timeline");
+      caseBox.innerHTML = '<p class="muted">Loading your record...</p>';
+      tlBox.innerHTML = '<p class="muted">Loading timeline...</p>';
+
+      try {
+        const data = await apiFetch("/api/patient/me");
+        if (!data.linked) {
+          caseBox.innerHTML = `
+            <div class="alert alert-info">
+              No emergency record is linked to your account yet.<br>
+              Ask a Hospital Admin or Super Admin to link your login email to your fake demo record.
+            </div>`;
+          tlBox.innerHTML = '<p class="muted">No care timeline events yet.</p>';
+          return;
+        }
+
+        const c = data.case;
+        const h = data.hospital;
+        const sevClass = c.final_severity === "high" ? "danger" : c.final_severity === "medium" ? "warn" : "ok";
+
+        caseBox.innerHTML = `
+          <div class="chips" style="margin-bottom:10px">
+            <span class="chip info">Case: ${escapeHtml(c.case_code)}</span>
+            <span class="chip ${sevClass}">Priority: ${escapeHtml((c.final_severity || "").toUpperCase())}</span>
+            <span class="chip">Status: ${escapeHtml(c.status)}</span>
+          </div>
+          <p><strong>Patient:</strong> ${escapeHtml(c.patient_name)} (${escapeHtml(c.age)} yrs, ${escapeHtml(c.sex)})</p>
+          <p><strong>Emergency / Injury:</strong> ${escapeHtml(c.injury_type)}</p>
+          <p><strong>Blood Group:</strong> ${escapeHtml(c.blood_group)}</p>
+          <p><strong>Allergies on File:</strong> ${escapeHtml(c.allergies || "None recorded")}</p>
+          <p><strong>Assigned Hospital:</strong> ${h ? `${escapeHtml(h.name)} (${escapeHtml(h.area)}) · ${escapeHtml(h.phone)}` : "Pending assignment"}</p>
+          ${c.match_reason ? `<p class="muted"><strong>Reason:</strong> ${escapeHtml(c.match_reason)}</p>` : ""}
+          <p class="muted">Last updated: ${escapeHtml(formatDateTime(c.updated_at))}</p>
+        `;
+
+        if (!data.events || data.events.length === 0) {
+          tlBox.innerHTML = '<p class="muted">No care timeline events recorded yet.</p>';
+        } else {
+          tlBox.innerHTML = data.events
+            .map(
+              (ev) => `
+              <div class="timeline-item ${escapeHtml(ev.status)}">
+                <strong>${escapeHtml(ev.step_name)}</strong> — ${escapeHtml(ev.message)}
+                <div class="muted">${escapeHtml(formatDateTime(ev.created_at))}</div>
+              </div>`
+            )
+            .join("");
+        }
+      } catch (err) {
+        showMessage("patientError", "error", err.message);
+        caseBox.innerHTML = '<p class="muted">Could not load record.</p>';
+        tlBox.innerHTML = '<p class="muted">Could not load timeline.</p>';
+      }
+    }
+
+    document.getElementById("logoutBtn").addEventListener("click", logout);
+    document.getElementById("refreshBtn").addEventListener("click", loadPatientPortal);
+
+    (async () => {
+      const me = await requireAuth(["patient"]);
+      if (!me) return;
+      document.getElementById("who").textContent = `${me.full_name || me.email} (${roleLabel(me.role)})`;
+      await loadPatientPortal();
+    })();
+  </script>
+</body>
+</html>

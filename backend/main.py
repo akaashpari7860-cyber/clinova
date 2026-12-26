@@ -1,0 +1,231 @@
+"""Clinova FastAPI application — Phase 1.
+
+Prototype - fake data - not for real medical use.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.staticfiles import StaticFiles
+
+from backend.auth import AuthContext, ensure_hospital_scope, get_auth_context, get_store, require_roles
+from backend.config import PROTOTYPE_BANNER, Settings, load_settings
+from backend.schemas import (
+    BloodGroup,
+    BloodUpdateRequest,
+    CreateStaffRequest,
+    DoctorCreateRequest,
+    DoctorUpdateRequest,
+    EquipmentUpdateRequest,
+    HospitalCapacityUpdateRequest,
+    HospitalCreateRequest,
+    LinkPatientRequest,
+    LoginRequest,
+    SignupRequest,
+    UpdateUserRoleRequest,
+)
+from backend.storage import DataStore, DemoStore, SupabaseStore
+
+FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+
+
+def create_app(settings: Settings | None = None, store_override: DataStore | None = None) -> FastAPI:
+    cfg = settings or load_settings()
+
+    app = FastAPI(
+        title="Clinova — Emergency & Trauma Coordination (Prototype)",
+        version="0.1.0",
+    )
+
+    if store_override is not None:
+        app.state.store = store_override
+    elif cfg.demo_mode:
+        app.state.store = DemoStore()
+    elif cfg.supabase_configured:
+        app.state.store = SupabaseStore(cfg)
+    else:
+        app.state.store = None
+
+    app.state.settings = cfg
+
+    # -------------------- Health & Public Config --------------------
+    @app.get("/api/health")
+    def health() -> dict[str, Any]:
+        store = app.state.store
+        mode = store.mode if store is not None else "unconfigured"
+        return {
+            "status": "ok" if store is not None else "needs_setup",
+            "mode": mode,
+            "prototype_banner": PROTOTYPE_BANNER,
+            "message": (
+                "Clinova backend is running."
+                if store is not None
+                else "Supabase is not configured yet. Follow README.md to add .env."
+            ),
+        }
+
+    @app.get("/api/config")
+    def public_config() -> dict[str, Any]:
+        store = app.state.store
+        mode = store.mode if store is not None else "unconfigured"
+        return {
+            "mode": mode,
+            "ready": store is not None,
+            "prototype_banner": PROTOTYPE_BANNER,
+            "demo_hint": (
+                "Demo mode active (local fake accounts available for testing)."
+                if mode == "demo"
+                else ""
+            ),
+        }
+
+    # -------------------- Authentication --------------------
+    @app.post("/api/auth/signup")
+    def signup(body: SignupRequest, store: DataStore = Depends(get_store)) -> dict[str, Any]:
+        """Public signup ALWAYS creates a 'patient' account only."""
+        return store.signup_patient(body.email, body.password, body.full_name)
+
+    @app.post("/api/auth/login")
+    def login(body: LoginRequest, store: DataStore = Depends(get_store)) -> dict[str, Any]:
+        return store.login(body.email, body.password)
+
+    @app.get("/api/auth/me")
+    def me(ctx: AuthContext = Depends(get_auth_context)) -> dict[str, Any]:
+        return ctx.user
+
+    # -------------------- Hospitals & Capacity --------------------
+    @app.get("/api/hospitals")
+    def list_hospitals(
+        ctx: AuthContext = Depends(
+            require_roles("ambulance", "doctor", "hospital_admin", "super_admin")
+        ),
+        store: DataStore = Depends(get_store),
+    ) -> list[dict[str, Any]]:
+        return store.list_hospitals(ctx.user, ctx.token)
+
+    @app.post("/api/hospitals", status_code=201)
+    def create_hospital(
+        body: HospitalCreateRequest,
+        ctx: AuthContext = Depends(require_roles("super_admin")),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        return store.create_hospital(body.model_dump(), ctx.user, ctx.token)
+
+    @app.patch("/api/hospitals/{hospital_id}/capacity")
+    def update_capacity(
+        hospital_id: str,
+        body: HospitalCapacityUpdateRequest,
+        ctx: AuthContext = Depends(require_roles("hospital_admin", "super_admin")),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        ensure_hospital_scope(ctx, hospital_id)
+        return store.update_hospital_capacity(hospital_id, body.model_dump(), ctx.user, ctx.token)
+
+    @app.put("/api/hospitals/{hospital_id}/blood/{blood_group}")
+    def update_blood(
+        hospital_id: str,
+        blood_group: BloodGroup,
+        body: BloodUpdateRequest,
+        ctx: AuthContext = Depends(require_roles("hospital_admin", "super_admin")),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        ensure_hospital_scope(ctx, hospital_id)
+        return store.update_blood(
+            hospital_id, blood_group, body.units_available, ctx.user, ctx.token
+        )
+
+    @app.post("/api/hospitals/{hospital_id}/doctors", status_code=201)
+    def add_doctor(
+        hospital_id: str,
+        body: DoctorCreateRequest,
+        ctx: AuthContext = Depends(require_roles("hospital_admin", "super_admin")),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        ensure_hospital_scope(ctx, hospital_id)
+        return store.create_doctor(hospital_id, body.model_dump(), ctx.user, ctx.token)
+
+    @app.patch("/api/hospitals/{hospital_id}/doctors/{doctor_id}")
+    def toggle_doctor(
+        hospital_id: str,
+        doctor_id: str,
+        body: DoctorUpdateRequest,
+        ctx: AuthContext = Depends(require_roles("hospital_admin", "super_admin")),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        ensure_hospital_scope(ctx, hospital_id)
+        return store.update_doctor(hospital_id, doctor_id, body.is_available, ctx.user, ctx.token)
+
+    @app.put("/api/hospitals/{hospital_id}/equipment")
+    def update_equipment(
+        hospital_id: str,
+        body: EquipmentUpdateRequest,
+        ctx: AuthContext = Depends(require_roles("hospital_admin", "super_admin")),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        ensure_hospital_scope(ctx, hospital_id)
+        return store.upsert_equipment(hospital_id, body.model_dump(), ctx.user, ctx.token)
+
+    # -------------------- Cases (Role-Scoped) --------------------
+    @app.get("/api/cases")
+    def list_cases(
+        ctx: AuthContext = Depends(
+            require_roles("ambulance", "doctor", "hospital_admin", "super_admin", "patient")
+        ),
+        store: DataStore = Depends(get_store),
+    ) -> list[dict[str, Any]]:
+        return store.list_cases(ctx.user, ctx.token)
+
+    # -------------------- Admin & Patient Linking --------------------
+    @app.get("/api/admin/users")
+    def list_users(
+        ctx: AuthContext = Depends(require_roles("hospital_admin", "super_admin")),
+        store: DataStore = Depends(get_store),
+    ) -> list[dict[str, Any]]:
+        return store.list_users(ctx.user, ctx.token)
+
+    @app.post("/api/admin/users", status_code=201)
+    def create_staff(
+        body: CreateStaffRequest,
+        ctx: AuthContext = Depends(require_roles("super_admin")),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        return store.create_staff_user(body.model_dump(), ctx.user, ctx.token)
+
+    @app.patch("/api/admin/users/{user_id}")
+    def update_user_role(
+        user_id: str,
+        body: UpdateUserRoleRequest,
+        ctx: AuthContext = Depends(require_roles("super_admin")),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        if user_id == ctx.user["id"] and body.role != "super_admin":
+            raise HTTPException(400, "You cannot remove your own super_admin role.")
+        return store.update_user_role(user_id, body.model_dump(), ctx.user, ctx.token)
+
+    @app.post("/api/admin/link-patient")
+    def link_patient(
+        body: LinkPatientRequest,
+        ctx: AuthContext = Depends(require_roles("hospital_admin", "super_admin")),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        return store.link_patient_to_case(body.patient_email, body.case_id, ctx.user, ctx.token)
+
+    # -------------------- Patient Portal --------------------
+    @app.get("/api/patient/me")
+    def patient_portal(
+        ctx: AuthContext = Depends(require_roles("patient")),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        return store.get_patient_portal(ctx.user, ctx.token)
+
+    # -------------------- Static Frontend --------------------
+    if FRONTEND_DIR.exists():
+        app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")
+
+    return app
+
+
+app = create_app()

@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clinova — Sign In</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="prototype-banner">Prototype - fake data - not for real medical use</div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">+</div>
+      <div>
+        <h1>Clinova</h1>
+        <small>Emergency &amp; Trauma Coordination · Chennai Prototype</small>
+      </div>
+    </div>
+    <span class="chip info" id="modeBadge">Checking server...</span>
+  </header>
+
+  <main class="container-narrow">
+    <div id="setupNotice"></div>
+
+    <section class="card">
+      <div class="tabs">
+        <button type="button" class="tab-btn active" id="tabLogin">Sign In</button>
+        <button type="button" class="tab-btn" id="tabSignup">Patient Sign Up</button>
+      </div>
+
+      <div id="authMsg"></div>
+
+      <form id="loginForm">
+        <div class="form-row">
+          <label for="loginEmail">Email</label>
+          <input id="loginEmail" type="email" required autocomplete="email" placeholder="you@example.com">
+        </div>
+        <div class="form-row">
+          <label for="loginPassword">Password</label>
+          <input id="loginPassword" type="password" required autocomplete="current-password" placeholder="Enter your password">
+        </div>
+        <button type="submit" id="loginBtn" style="width:100%">Sign In</button>
+      </form>
+
+      <form id="signupForm" class="hidden">
+        <div class="alert alert-info">
+          Public sign-up creates a <strong>Patient</strong> account only. Staff accounts are created by a Super Admin.
+        </div>
+        <div class="form-row">
+          <label for="signupName">Full Name</label>
+          <input id="signupName" type="text" required placeholder="e.g., Arjun Kumar (Fake)">
+        </div>
+        <div class="form-row">
+          <label for="signupEmail">Email</label>
+          <input id="signupEmail" type="email" required autocomplete="email" placeholder="patient@example.com">
+        </div>
+        <div class="form-row">
+          <label for="signupPassword">Password (at least 6 characters)</label>
+          <input id="signupPassword" type="password" required minlength="6" autocomplete="new-password" placeholder="Choose a password">
+        </div>
+        <button type="submit" id="signupBtn" style="width:100%">Create Patient Account</button>
+      </form>
+    </section>
+
+    <section class="card hidden" id="demoBox">
+      <h3>Local Demo Accounts (Fake Data Only)</h3>
+      <p class="muted">Click any button to fill the form with a fake demo login (password: <code>DemoPass123!</code>).</p>
+      <div class="chips" style="margin-top:10px">
+        <button type="button" class="btn-secondary btn-sm" data-demo="superadmin@clinova.demo">Super Admin</button>
+        <button type="button" class="btn-secondary btn-sm" data-demo="hospadmin@clinova.demo">Hospital Admin</button>
+        <button type="button" class="btn-secondary btn-sm" data-demo="doctor@clinova.demo">Doctor</button>
+        <button type="button" class="btn-secondary btn-sm" data-demo="ambulance@clinova.demo">Ambulance</button>
+        <button type="button" class="btn-secondary btn-sm" data-demo="patient@clinova.demo">Patient</button>
+      </div>
+    </section>
+  </main>
+
+  <script src="common.js"></script>
+  <script>
+    const tabLogin = document.getElementById("tabLogin");
+    const tabSignup = document.getElementById("tabSignup");
+    const loginForm = document.getElementById("loginForm");
+    const signupForm = document.getElementById("signupForm");
+
+    function switchTab(mode) {
+      showMessage("authMsg", "", "");
+      if (mode === "login") {
+        tabLogin.classList.add("active");
+        tabSignup.classList.remove("active");
+        loginForm.classList.remove("hidden");
+        signupForm.classList.add("hidden");
+      } else {
+        tabSignup.classList.add("active");
+        tabLogin.classList.remove("active");
+        signupForm.classList.remove("hidden");
+        loginForm.classList.add("hidden");
+      }
+    }
+
+    tabLogin.addEventListener("click", () => switchTab("login"));
+    tabSignup.addEventListener("click", () => switchTab("signup"));
+
+    loginForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("loginBtn");
+      btn.disabled = true;
+      showMessage("authMsg", "info", "Signing in...");
+      try {
+        const res = await apiFetch("/api/auth/login", {
+          method: "POST",
+          body: JSON.stringify({
+            email: document.getElementById("loginEmail").value.trim(),
+            password: document.getElementById("loginPassword").value,
+          }),
+        });
+        saveSession(res.access_token, res.user);
+        window.location.href = homeForRole(res.user.role);
+      } catch (err) {
+        showMessage("authMsg", "error", err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    signupForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("signupBtn");
+      btn.disabled = true;
+      showMessage("authMsg", "info", "Creating patient account...");
+      try {
+        const res = await apiFetch("/api/auth/signup", {
+          method: "POST",
+          body: JSON.stringify({
+            full_name: document.getElementById("signupName").value.trim(),
+            email: document.getElementById("signupEmail").value.trim(),
+            password: document.getElementById("signupPassword").value,
+          }),
+        });
+        if (res.requires_email_confirmation) {
+          showMessage("authMsg", "ok", res.message);
+          switchTab("login");
+        } else {
+          saveSession(res.access_token, res.user);
+          window.location.href = homeForRole(res.user.role);
+        }
+      } catch (err) {
+        showMessage("authMsg", "error", err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.querySelectorAll("[data-demo]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        switchTab("login");
+        document.getElementById("loginEmail").value = btn.dataset.demo;
+        document.getElementById("loginPassword").value = "DemoPass123!";
+      });
+    });
+
+    (async () => {
+      try {
+        const cfg = await apiFetch("/api/config");
+        const badge = document.getElementById("modeBadge");
+        if (cfg.mode === "supabase") {
+          badge.textContent = "Supabase Connected";
+          badge.className = "chip ok";
+        } else if (cfg.mode === "demo") {
+          badge.textContent = "Local Demo Mode";
+          badge.className = "chip warn";
+          document.getElementById("demoBox").classList.remove("hidden");
+        } else {
+          badge.textContent = "Setup Required";
+          badge.className = "chip danger";
+          showMessage(
+            "setupNotice",
+            "warn",
+            "Supabase is not connected yet. Copy .env.example to .env, add your free Supabase keys, and restart the server (see README.md)."
+          );
+        }
+
+        if (cfg.ready && getToken()) {
+          const me = await apiFetch("/api/auth/me");
+          window.location.href = homeForRole(me.role);
+        }
+      } catch (err) {
+        document.getElementById("modeBadge").textContent = "Server Offline";
+        document.getElementById("modeBadge").className = "chip danger";
+        showMessage("setupNotice", "error", err.message);
+      }
+    })();
+  </script>
+</body>
+</html>

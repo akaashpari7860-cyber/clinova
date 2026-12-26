@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clinova — Hospital Capacity Dashboard</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="prototype-banner">Prototype - fake data - not for real medical use</div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">+</div>
+      <div>
+        <h1>Clinova · Chennai Network</h1>
+        <small id="who">Loading user...</small>
+      </div>
+    </div>
+    <div class="nav-actions">
+      <a href="admin.html" id="adminLink" class="btn btn-secondary btn-sm hidden">Admin Console</a>
+      <button type="button" class="btn-secondary btn-sm" id="refreshBtn">Refresh</button>
+      <button type="button" class="btn-secondary btn-sm" id="logoutBtn">Log Out</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="dashError"></div>
+
+    <section class="summary-grid" id="summaryGrid">
+      <div class="stat-card"><div class="stat-label">Free ICU Beds</div><div class="stat-value" id="sumIcu">--</div></div>
+      <div class="stat-card"><div class="stat-label">Free Trauma Beds</div><div class="stat-value" id="sumTrauma">--</div></div>
+      <div class="stat-card"><div class="stat-label">Free Operating Rooms</div><div class="stat-value" id="sumOr">--</div></div>
+      <div class="stat-card"><div class="stat-label">Free Ventilators</div><div class="stat-value" id="sumVent">--</div></div>
+    </section>
+
+    <section class="card">
+      <h2>Chennai Hospital Capacity (Fake Seed Data)</h2>
+      <p class="muted" id="roleHint">Loading hospitals...</p>
+      <div id="hospitalGrid" class="hospital-grid" style="margin-top:12px">
+        <p class="muted">Loading hospitals...</p>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Active Emergency Cases (Visible to Your Role)</h2>
+      <p class="muted" id="casesHint"></p>
+      <div id="casesBox"><p class="muted">Loading cases...</p></div>
+    </section>
+  </main>
+
+  <!-- Hospital Admin / Super Admin Resource Editor Modal -->
+  <div class="modal-backdrop" id="editModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h2 id="modalTitle" style="margin:0">Update Hospital Resources</h2>
+        <button type="button" class="btn-secondary btn-sm" id="closeModalBtn">Close</button>
+      </div>
+      <div id="modalMsg"></div>
+
+      <form id="capForm" class="card" style="box-shadow:none">
+        <h3>Beds, Operating Rooms &amp; Ventilators</h3>
+        <div class="form-grid">
+          <div class="form-row"><label for="edIcuAvail">ICU Free</label><input id="edIcuAvail" type="number" min="0" required></div>
+          <div class="form-row"><label for="edIcuTot">ICU Total</label><input id="edIcuTot" type="number" min="0" required></div>
+          <div class="form-row"><label for="edTraumaAvail">Trauma Free</label><input id="edTraumaAvail" type="number" min="0" required></div>
+          <div class="form-row"><label for="edTraumaTot">Trauma Total</label><input id="edTraumaTot" type="number" min="0" required></div>
+          <div class="form-row"><label for="edOrAvail">ORs Free</label><input id="edOrAvail" type="number" min="0" required></div>
+          <div class="form-row"><label for="edOrTot">ORs Total</label><input id="edOrTot" type="number" min="0" required></div>
+          <div class="form-row"><label for="edVentAvail">Ventilators Free</label><input id="edVentAvail" type="number" min="0" required></div>
+          <div class="form-row"><label for="edVentTot">Ventilators Total</label><input id="edVentTot" type="number" min="0" required></div>
+        </div>
+        <button type="submit" id="saveCapBtn">Save Capacity</button>
+      </form>
+
+      <form id="bloodForm" class="card" style="box-shadow:none">
+        <h3>Update Blood Stock</h3>
+        <div class="form-grid">
+          <div class="form-row">
+            <label for="edBloodGroup">Blood Group</label>
+            <select id="edBloodGroup">
+              <option>O-</option><option>O+</option><option>A-</option><option>A+</option>
+              <option>B-</option><option>B+</option><option>AB-</option><option>AB+</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label for="edBloodUnits">Units Available</label>
+            <input id="edBloodUnits" type="number" min="0" max="500" value="0" required>
+          </div>
+        </div>
+        <button type="submit" id="saveBloodBtn">Save Blood Units</button>
+      </form>
+
+      <div class="card" style="box-shadow:none">
+        <h3>Doctors On Duty</h3>
+        <div id="modalDoctorsList" style="margin-bottom:12px"></div>
+        <form id="addDoctorForm">
+          <div class="form-grid">
+            <div class="form-row"><label for="newDocName">Doctor Name</label><input id="newDocName" type="text" required placeholder="Dr. Demo Name"></div>
+            <div class="form-row">
+              <label for="newDocSpec">Specialty</label>
+              <select id="newDocSpec">
+                <option>Trauma Surgeon</option>
+                <option>Emergency Physician</option>
+                <option>Cardiologist</option>
+                <option>Neurosurgeon</option>
+                <option>Orthopedic Surgeon</option>
+                <option>Burn Specialist</option>
+              </select>
+            </div>
+          </div>
+          <button type="submit" class="btn-sm">Add Doctor</button>
+        </form>
+      </div>
+
+      <form id="equipForm" class="card" style="box-shadow:none;margin-bottom:0">
+        <h3>Add / Update Equipment</h3>
+        <div class="form-grid">
+          <div class="form-row"><label for="edEqName">Equipment Name</label><input id="edEqName" type="text" required placeholder="e.g., CT Scanner"></div>
+          <div class="form-row"><label for="edEqAvail">Available</label><input id="edEqAvail" type="number" min="0" required></div>
+          <div class="form-row"><label for="edEqTot">Total</label><input id="edEqTot" type="number" min="0" required></div>
+        </div>
+        <button type="submit" class="btn-sm">Save Equipment</button>
+      </form>
+    </div>
+  </div>
+
+  <script src="common.js"></script>
+  <script src="dashboard.js"></script>
+</body>
+</html>
