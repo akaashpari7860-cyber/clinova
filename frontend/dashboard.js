@@ -351,6 +351,9 @@ document.getElementById("refreshBtn").addEventListener("click", loadAll);
   document.getElementById("who").textContent =
     `${currentUser.full_name || currentUser.email} · ${roleLabel(currentUser.role)}`;
 
+  if (currentUser.role === "super_admin" || currentUser.role === "ambulance") {
+    document.getElementById("ambulanceLink").classList.remove("hidden");
+  }
   if (currentUser.role === "super_admin" || currentUser.role === "hospital_admin") {
     document.getElementById("adminLink").classList.remove("hidden");
   }
@@ -359,7 +362,7 @@ document.getElementById("refreshBtn").addEventListener("click", loadAll);
     super_admin: "Super Admin: you can view and update any hospital, or open the Admin Console.",
     hospital_admin: "Hospital Admin: click Update on your assigned hospital to edit beds, blood, doctors, and equipment.",
     doctor: "Doctor view: you see live hospital capacities and only cases assigned to your own hospital.",
-    ambulance: "Ambulance view: check live Chennai hospital capacities. Ambulance intake form arrives in Phase 2.",
+    ambulance: "Ambulance view: check live Chennai hospital capacities or click New Ambulance Case to create an intake record.",
   };
   document.getElementById("roleHint").textContent = hints[currentUser.role] || "";
   document.getElementById("casesHint").textContent =

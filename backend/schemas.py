@@ -8,6 +8,21 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 RoleName = Literal["ambulance", "doctor", "hospital_admin", "super_admin", "patient"]
 BloodGroup = Literal["O-", "O+", "A-", "A+", "B-", "B+", "AB-", "AB+"]
+PatientBloodGroup = Literal["O-", "O+", "A-", "A+", "B-", "B+", "AB-", "AB+", "Unknown"]
+SexOption = Literal["male", "female", "other", "unknown"]
+ConsciousnessOption = Literal["alert", "confusion", "voice", "pain", "unresponsive"]
+
+INJURY_TYPES = (
+    "Road Traffic Accident",
+    "Head / Brain Injury",
+    "Chest Pain / Cardiac",
+    "Severe Burns",
+    "Fracture / Orthopedic Trauma",
+    "Severe Bleeding / Stab Wound",
+    "Breathing Difficulty / Respiratory",
+    "Stroke / Neurological",
+    "General Emergency",
+)
 
 
 class SignupRequest(BaseModel):
@@ -182,4 +197,70 @@ class EquipmentUpdateRequest(BaseModel):
     def check_bounds(self) -> "EquipmentUpdateRequest":
         if self.available_count > self.total_count:
             raise ValueError("Available equipment cannot exceed total count.")
+        return self
+
+
+class AmbulanceCaseCreateRequest(BaseModel):
+    """Ambulance intake form schema. Strictly rejects impossible physiological values."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    patient_name: str = Field(..., min_length=2, max_length=120)
+    age: int = Field(..., ge=0, le=130)
+    sex: SexOption
+    is_pregnant: bool = False
+    injury_type: str = Field(..., min_length=2, max_length=100)
+    injury_notes: str = Field(default="", max_length=600)
+    needs_blood: bool = False
+    blood_group: PatientBloodGroup = "Unknown"
+    allergies: str = Field(default="", max_length=300)
+    pickup_address: str = Field(..., min_length=2, max_length=240)
+    pickup_lat: float = Field(..., ge=-90.0, le=90.0)
+    pickup_lng: float = Field(..., ge=-180.0, le=180.0)
+
+    # Vitals (optional if unable to measure, but rejected if impossible)
+    respiratory_rate: Optional[int] = None
+    spo2: Optional[int] = None
+    on_oxygen: Optional[bool] = None
+    systolic_bp: Optional[int] = None
+    heart_rate: Optional[int] = None
+    consciousness: Optional[ConsciousnessOption] = None
+    temperature_c: Optional[float] = None
+
+    @model_validator(mode="after")
+    def validate_clinical_bounds(self) -> "AmbulanceCaseCreateRequest":
+        self.patient_name = self.patient_name.strip()
+        self.injury_type = self.injury_type.strip()
+        self.injury_notes = self.injury_notes.strip()
+        self.allergies = self.allergies.strip()
+        self.pickup_address = self.pickup_address.strip()
+
+        if not self.patient_name:
+            raise ValueError("Patient name is required.")
+        if not self.pickup_address:
+            raise ValueError("Pickup location/address is required.")
+        if self.pickup_lat == 0.0 and self.pickup_lng == 0.0:
+            raise ValueError("Pickup coordinates (0, 0) are invalid. Please enter a valid location.")
+
+        if self.is_pregnant:
+            if self.sex == "male":
+                raise ValueError("Pregnancy cannot be selected when sex is male.")
+            if self.age < 10 or self.age > 65:
+                raise ValueError("Pregnancy is outside valid age bounds (10-65 years).")
+
+        if self.respiratory_rate is not None and not (1 <= self.respiratory_rate <= 80):
+            raise ValueError("Breathing rate must be between 1 and 80 breaths/min.")
+        if self.spo2 is not None and not (30 <= self.spo2 <= 100):
+            raise ValueError("SpO2 must be between 30% and 100%.")
+        if self.systolic_bp is not None and not (30 <= self.systolic_bp <= 300):
+            raise ValueError("Systolic blood pressure must be between 30 and 300 mmHg.")
+        if self.heart_rate is not None and not (15 <= self.heart_rate <= 260):
+            raise ValueError("Heart rate must be between 15 and 260 bpm.")
+        if self.temperature_c is not None:
+            if not (25.0 <= self.temperature_c <= 45.0):
+                raise ValueError(
+                    "Temperature must be in °C between 25.0 and 45.0 (check you did not enter °F)."
+                )
+            self.temperature_c = round(self.temperature_c, 1)
+
         return self

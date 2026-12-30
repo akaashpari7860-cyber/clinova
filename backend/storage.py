@@ -93,6 +93,12 @@ class DataStore:
     def list_cases(self, user: dict[str, Any], token: str) -> list[dict[str, Any]]:
         raise NotImplementedError
 
+    def create_case(self, payload: dict[str, Any], user: dict[str, Any], token: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def get_case_detail(self, case_id: str, user: dict[str, Any], token: str) -> dict[str, Any]:
+        raise NotImplementedError
+
     def link_patient_to_case(
         self, patient_email: str, case_id: str, user: dict[str, Any], token: str
     ) -> dict[str, Any]:
@@ -455,6 +461,76 @@ class SupabaseStore(DataStore):
                 params={"order": "created_at.desc", "select": "*"},
             )
             return self._handle_response(resp, "Could not load emergency cases.")
+
+    def create_case(self, payload: dict[str, Any], user: dict[str, Any], token: str) -> dict[str, Any]:
+        case_code = f"CLN-{secrets.token_hex(3).upper()}"
+        record = {
+            **payload,
+            "case_code": case_code,
+            "created_by": user["id"],
+            "calculated_severity": "pending",
+            "final_severity": "pending",
+            "status": "created",
+        }
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.post(
+                f"{self.url}/rest/v1/emergency_cases",
+                headers=self._user_headers(token, prefer="return=representation"),
+                json=record,
+            )
+            rows = self._handle_response(resp, "Could not create emergency case.")
+            created = rows[0]
+
+            vitals_fields = (
+                "respiratory_rate",
+                "spo2",
+                "on_oxygen",
+                "systolic_bp",
+                "heart_rate",
+                "consciousness",
+                "temperature_c",
+            )
+            missing = [f for f in vitals_fields if created.get(f) is None]
+            vitals_note = (
+                "All 7 NEWS2 vitals recorded."
+                if not missing
+                else f"Missing vitals ({len(missing)}/7): {', '.join(missing)}."
+            )
+            ev_resp = client.post(
+                f"{self.url}/rest/v1/case_events",
+                headers=self._user_headers(token, prefer="return=representation"),
+                json={
+                    "case_id": created["id"],
+                    "hospital_id": None,
+                    "step_name": "INTAKE",
+                    "status": "warn" if missing else "ok",
+                    "message": (
+                        f"Ambulance intake created for {created['patient_name']} "
+                        f"({created['injury_type']}). {vitals_note}"
+                    ),
+                    "actor_id": user["id"],
+                },
+            )
+            events = self._handle_response(ev_resp, "Case created but timeline log failed.")
+            return {"case": created, "events": events}
+
+    def get_case_detail(self, case_id: str, user: dict[str, Any], token: str) -> dict[str, Any]:
+        with httpx.Client(timeout=self.timeout) as client:
+            c_resp = client.get(
+                f"{self.url}/rest/v1/emergency_cases",
+                headers=self._user_headers(token),
+                params={"id": f"eq.{case_id}", "select": "*"},
+            )
+            rows = self._handle_response(c_resp, "Could not load case.")
+            if not rows:
+                raise HTTPException(404, "Emergency case not found or access denied.")
+            e_resp = client.get(
+                f"{self.url}/rest/v1/case_events",
+                headers=self._user_headers(token),
+                params={"case_id": f"eq.{case_id}", "order": "created_at.desc", "select": "*"},
+            )
+            events = self._handle_response(e_resp, "Could not load case timeline.")
+            return {"case": rows[0], "events": events}
 
     def link_patient_to_case(
         self, patient_email: str, case_id: str, user: dict[str, Any], token: str
@@ -1087,6 +1163,73 @@ class DemoStore(DataStore):
         else:
             filtered = []
         return copy.deepcopy(sorted(filtered, key=lambda x: x["created_at"], reverse=True))
+
+    def create_case(self, payload: dict[str, Any], user: dict[str, Any], token: str) -> dict[str, Any]:
+        now = utc_now_iso()
+        cid = str(uuid.uuid4())
+        case_code = f"CLN-{secrets.token_hex(3).upper()}"
+        record = {
+            "id": cid,
+            "case_code": case_code,
+            "created_by": user["id"],
+            "patient_user_id": None,
+            **payload,
+            "news2_score": None,
+            "calculated_severity": "pending",
+            "final_severity": "pending",
+            "manual_assessment_required": False,
+            "severity_override_reason": "",
+            "assigned_hospital_id": None,
+            "match_reason": "",
+            "travel_minutes": None,
+            "travel_is_estimate": False,
+            "status": "created",
+            "ai_handover_draft": "",
+            "ai_is_fallback": False,
+            "created_at": now,
+            "updated_at": now,
+        }
+        self.state["cases"][cid] = record
+
+        vitals_fields = (
+            "respiratory_rate",
+            "spo2",
+            "on_oxygen",
+            "systolic_bp",
+            "heart_rate",
+            "consciousness",
+            "temperature_c",
+        )
+        missing = [f for f in vitals_fields if record.get(f) is None]
+        vitals_note = (
+            "All 7 NEWS2 vitals recorded."
+            if not missing
+            else f"Missing vitals ({len(missing)}/7): {', '.join(missing)}."
+        )
+        ev = {
+            "id": str(uuid.uuid4()),
+            "case_id": cid,
+            "hospital_id": None,
+            "step_name": "INTAKE",
+            "status": "warn" if missing else "ok",
+            "message": (
+                f"Ambulance intake created for {record['patient_name']} "
+                f"({record['injury_type']}). {vitals_note}"
+            ),
+            "actor_id": user["id"],
+            "created_at": now,
+        }
+        self.state["events"].append(ev)
+        return {"case": copy.deepcopy(record), "events": [copy.deepcopy(ev)]}
+
+    def get_case_detail(self, case_id: str, user: dict[str, Any], token: str) -> dict[str, Any]:
+        visible = self.list_cases(user, token)
+        case = next((c for c in visible if c["id"] == case_id), None)
+        if not case:
+            raise HTTPException(404, "Emergency case not found or access denied.")
+        events = [copy.deepcopy(e) for e in self.state["events"] if e["case_id"] == case_id]
+        events.sort(key=lambda x: x["created_at"], reverse=True)
+        return {"case": case, "events": events}
 
     def link_patient_to_case(
         self, patient_email: str, case_id: str, user: dict[str, Any], token: str

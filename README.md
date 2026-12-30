@@ -7,11 +7,12 @@ Clinova is a student prototype for coordinating ambulances and hospitals in Chen
 ## Current Progress
 - **Phase 1 (Complete):** Project setup, Supabase Postgres schema + Row Level Security, 5 fake Chennai hospitals seed data, role-based logins, live capacity dashboard (ICU beds, trauma beds, operating rooms, ventilators), hospital resource updates, super admin user/hospital management, and patient login linking + My Care timeline.
 - **Phase 2 (Complete):** New public home page (`/`) with light background, one strong blue accent, original 3D-style Clinova SVG graphic, responsive layout, gentle animation, and matching theme across all pages (`index.html`, `login.html`, `dashboard.html`, `admin.html`, `patient.html`).
+- **Phase 3 (Complete):** Ambulance intake form (`/ambulance.html`) for patient info, injury, allergies, blood group, Chennai pickup location/GPS, and vitals, rejecting impossible values and recording the initial `INTAKE` event in the timeline.
 
 ## Planned Order
 1. Setup, SQL + RLS, Chennai seed, Login, Capacity Dashboard, Patient Portal *(Done)*
 2. Public Home Page & Clean Blue Design *(Done)*
-3. Ambulance Intake Form
+3. Ambulance Intake Form *(Done)*
 4. NEWS2 Severity Score
 5. Hospital Choice & Event Timeline
 6. Request, Accept/Reject & Atomic Booking

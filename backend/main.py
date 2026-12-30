@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from backend.auth import AuthContext, ensure_hospital_scope, get_auth_context, get_store, require_roles
 from backend.config import PROTOTYPE_BANNER, Settings, load_settings
 from backend.schemas import (
+    AmbulanceCaseCreateRequest,
     BloodGroup,
     BloodUpdateRequest,
     CreateStaffRequest,
@@ -177,6 +178,24 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         store: DataStore = Depends(get_store),
     ) -> list[dict[str, Any]]:
         return store.list_cases(ctx.user, ctx.token)
+
+    @app.post("/api/cases", status_code=201)
+    def create_case(
+        body: AmbulanceCaseCreateRequest,
+        ctx: AuthContext = Depends(require_roles("ambulance", "super_admin")),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        return store.create_case(body.model_dump(), ctx.user, ctx.token)
+
+    @app.get("/api/cases/{case_id}")
+    def get_case_detail(
+        case_id: str,
+        ctx: AuthContext = Depends(
+            require_roles("ambulance", "doctor", "hospital_admin", "super_admin", "patient")
+        ),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        return store.get_case_detail(case_id, ctx.user, ctx.token)
 
     # -------------------- Admin & Patient Linking --------------------
     @app.get("/api/admin/users")
