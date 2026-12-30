@@ -90,8 +90,13 @@
     </section>
 
     <section class="card">
-      <h2>Chennai Hospital Capacity (Fake Seed Data)</h2>
-      <p class="muted" id="roleHint">Loading hospitals...</p>
+      <div class="hospital-header" style="margin-bottom:6px">
+        <div>
+          <h2 style="margin:0">Chennai Hospital Capacity (Fake Seed Data)</h2>
+          <p class="muted" id="roleHint" style="margin:0">Loading hospitals...</p>
+        </div>
+        <span class="chip info" id="dashLastUpdated">Last updated: --</span>
+      </div>
       <div id="hospitalGrid" class="hospital-grid" style="margin-top:12px">
         <p class="muted">Loading hospitals...</p>
       </div>
@@ -101,6 +106,21 @@
       <h2>Active Emergency Cases (Visible to Your Role)</h2>
       <p class="muted" id="casesHint"></p>
       <div id="casesBox"><p class="muted">Loading cases...</p></div>
+    </section>
+
+    <section class="card" id="manualFallbackSection">
+      <div class="hospital-header" style="margin-bottom:6px">
+        <div>
+          <h2 style="margin:0">Manual Fallback &amp; Control Room Guidance</h2>
+          <p class="muted" style="margin:0">If AI, maps, travel time, or network services fail, never wait on software — switch to direct voice coordination.</p>
+        </div>
+        <span class="chip warn">Fallback: 108 (Demo)</span>
+      </div>
+      <ul class="muted" style="margin:8px 0 0;padding-left:18px;line-height:1.6">
+        <li>Call <strong>Emergency Control Room (108)</strong> or the hospital ER desk directly if no hospital qualifies or the app is offline.</li>
+        <li>Share verbally: age, sex, injury, bleeding status, blood group, known allergies, and measured vitals (or NEWS2 score).</li>
+        <li>Confirm free bed, compatible red blood cells (<strong>O-</strong> if blood group is unknown), and specialist on duty by voice.</li>
+      </ul>
     </section>
   </main>
 

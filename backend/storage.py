@@ -395,6 +395,27 @@ class DataStore:
     ) -> dict[str, Any]:
         raise NotImplementedError
 
+    def record_audit(
+        self,
+        user: dict[str, Any],
+        token: str,
+        action: str,
+        entity_type: str,
+        entity_id: str = "",
+        details: Optional[dict[str, Any]] = None,
+    ) -> None:
+        raise NotImplementedError
+
+    def list_audit_logs(
+        self,
+        user: dict[str, Any],
+        token: str,
+        *,
+        limit: int = 100,
+        action_prefix: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
     def link_patient_to_case(
         self, patient_email: str, case_id: str, user: dict[str, Any], token: str
     ) -> dict[str, Any]:
@@ -2218,6 +2239,59 @@ class SupabaseStore(DataStore):
         result["medicine_table_missing"] = medicine_table_missing
         return result
 
+    def record_audit(
+        self,
+        user: dict[str, Any],
+        token: str,
+        action: str,
+        entity_type: str,
+        entity_id: str = "",
+        details: Optional[dict[str, Any]] = None,
+    ) -> None:
+        # Audit logging is fail-safe: never break an emergency action if audit insert fails.
+        try:
+            with httpx.Client(timeout=4.0) as client:
+                client.post(
+                    f"{self.url}/rest/v1/audit_logs",
+                    headers=self._user_headers(token),
+                    json={
+                        "actor_id": user.get("id"),
+                        "actor_role": user.get("role", "anonymous"),
+                        "action": action,
+                        "entity_type": entity_type,
+                        "entity_id": str(entity_id or ""),
+                        "details": details or {},
+                    },
+                )
+        except Exception:
+            pass
+
+    def list_audit_logs(
+        self,
+        user: dict[str, Any],
+        token: str,
+        *,
+        limit: int = 100,
+        action_prefix: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(int(limit), 200))
+        params: dict[str, str] = {
+            "order": "created_at.desc",
+            "limit": str(safe_limit),
+            "select": "*",
+        }
+        if action_prefix == "view":
+            params["action"] = "like.view_*"
+        elif action_prefix == "change":
+            params["action"] = "not.like.view_*"
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.get(
+                f"{self.url}/rest/v1/audit_logs",
+                headers=self._user_headers(token),
+                params=params,
+            )
+            return self._handle_response(resp, "Could not load audit logs.")
+
 
 # =====================================================================
 # 2. Local Demo / Test Store (Exact mirror of Chennai seed + RLS rules)
@@ -2662,6 +2736,7 @@ def _seed_demo_state() -> dict[str, Any]:
         "discharge_summaries": {},
         "requests": {},
         "events": events,
+        "audit_logs": [],
         "users": users,
         "tokens": {},
     }
@@ -4366,3 +4441,54 @@ class DemoStore(DataStore):
         )
         result["medicine_table_missing"] = False
         return result
+
+    def record_audit(
+        self,
+        user: dict[str, Any],
+        token: str,
+        action: str,
+        entity_type: str,
+        entity_id: str = "",
+        details: Optional[dict[str, Any]] = None,
+    ) -> None:
+        entry = {
+            "id": str(uuid.uuid4()),
+            "actor_id": user.get("id"),
+            "actor_role": user.get("role", "anonymous"),
+            "actor_email": user.get("email", ""),
+            "action": action,
+            "entity_type": entity_type,
+            "entity_id": str(entity_id or ""),
+            "details": copy.deepcopy(details or {}),
+            "created_at": utc_now_iso(),
+        }
+        with self._tx_lock:
+            self.state["audit_logs"].append(entry)
+
+    def list_audit_logs(
+        self,
+        user: dict[str, Any],
+        token: str,
+        *,
+        limit: int = 100,
+        action_prefix: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(int(limit), 200))
+        role = user.get("role")
+        uid = user.get("id")
+        if role not in ("super_admin", "hospital_admin"):
+            raise HTTPException(403, "Only Hospital Admins and Super Admins can view audit logs.")
+
+        rows = []
+        for entry in reversed(self.state["audit_logs"]):
+            if role == "hospital_admin" and entry.get("actor_id") != uid:
+                continue
+            act = str(entry.get("action") or "")
+            if action_prefix == "view" and not act.startswith("view_"):
+                continue
+            if action_prefix == "change" and act.startswith("view_"):
+                continue
+            rows.append(copy.deepcopy(entry))
+            if len(rows) >= safe_limit:
+                break
+        return rows

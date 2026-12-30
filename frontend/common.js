@@ -68,7 +68,9 @@ async function apiFetch(path, options = {}) {
   try {
     resp = await fetch(path, { ...options, headers });
   } catch (err) {
-    throw new Error("Cannot reach the Clinova server. Please check that it is running.");
+    throw new Error(
+      "Cannot reach the Clinova server. Check your connection, or switch to Manual Control Room fallback (108)."
+    );
   }
 
   let data = null;
@@ -84,6 +86,14 @@ async function apiFetch(path, options = {}) {
       window.location.href = "login.html";
     }
     throw new Error("Session expired. Please log in again.");
+  }
+
+  if (resp.status === 429) {
+    const retry = resp.headers.get("Retry-After");
+    throw new Error(
+      (data && data.detail) ||
+        `Too many requests. Please wait ${retry || "a few"} seconds and try again.`
+    );
   }
 
   if (!resp.ok) {

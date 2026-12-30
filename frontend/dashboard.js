@@ -402,6 +402,10 @@ async function loadAll() {
     renderRequests();
     renderHospitals();
     renderCases(cases);
+    const updatedEl = document.getElementById("dashLastUpdated");
+    if (updatedEl) {
+      updatedEl.textContent = `Last updated: ${formatDateTime(new Date().toISOString())}`;
+    }
   } catch (err) {
     showMessage("dashError", "error", err.message);
   }

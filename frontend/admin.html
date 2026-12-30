@@ -103,6 +103,25 @@
       <h2>Users Visible to You</h2>
       <div class="table-wrap" id="usersBox"><p class="muted">Loading users...</p></div>
     </section>
+
+    <section class="card" id="auditSection">
+      <div class="hospital-header" style="margin-bottom:8px">
+        <div>
+          <h2 style="margin:0">Audit Log (Views &amp; Changes)</h2>
+          <p class="muted" id="auditHint" style="margin:0">Records case views and clinical/resource changes. Super Admins see all logs; Hospital Admins see their own actions.</p>
+        </div>
+        <div class="nav-actions" style="gap:8px">
+          <select id="auditFilter" style="width:auto;padding:6px 10px">
+            <option value="">All Events</option>
+            <option value="view">Views Only</option>
+            <option value="change">Changes Only</option>
+          </select>
+          <span class="chip info" id="auditUpdatedBadge">Loading...</span>
+          <button type="button" class="btn-secondary btn-sm" id="refreshAuditBtn">Refresh Log</button>
+        </div>
+      </div>
+      <div class="table-wrap" id="auditBox"><p class="muted">Loading audit log...</p></div>
+    </section>
   </main>
 
   <script src="common.js"></script>

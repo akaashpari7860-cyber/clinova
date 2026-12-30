@@ -20,6 +20,7 @@ Clinova is a student prototype for coordinating ambulances and hospitals in Chen
 - **Phase 13 (Complete):** **Nurse Handover Notes** (`/notes.html`) for structured shift/transfer notes and "watch next" items (staff only, scoped by hospital + RLS, logged to event timeline).
 - **Phase 14 (Complete):** **Discharge Summary** (`/discharge.html`) that records outcome, care summary, and follow-up instructions, closes the case, **automatically frees the booked bed and reserved resources**, and displays the summary in the Patient's My Care portal.
 - **Phase 15 (Complete):** **Low Blood & Medicine Stock Alerts** (`/stock.html` + Dashboard alert banner) flagging out-of-stock (0 units) and low blood (&le; 2 units) or low emergency medicine supplies (&le; minimum threshold), with role-scoped restock controls for Hospital Admins (own hospital) and Super Admins.
+- **Phase 16 (Complete):** **Safety, Audit Log & Full Tests** — records views and changes to `audit_logs` with an Admin Console Audit Log viewer, adds sliding-window rate limiting (`429` + `Retry-After`), friendly error handlers, live `"Last updated"` times, a Manual Fallback (108) guide, and a comprehensive regression test suite covering NEWS2 boundaries, all 9 blood groups, double-booking concurrency, and all 5 roles.
 
 ## Planned Order
 1. Setup, SQL + RLS, Chennai seed, Login, Capacity Dashboard, Patient Portal *(Done)*
@@ -37,7 +38,7 @@ Clinova is a student prototype for coordinating ambulances and hospitals in Chen
 13. Nurse Handover Notes *(Done)*
 14. Discharge Summary (frees the bed) *(Done)*
 15. Low Blood & Medicine Stock Alerts *(Done)*
-16. Safety, Audit Log & Full Tests
+16. Safety, Audit Log & Full Tests *(Done)*
 17. Deploy on Render Free & Docs
 
 ## Tech Stack (100% Free Tier)

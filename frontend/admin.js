@@ -13,6 +13,52 @@ function toggleHospitalPicker() {
   }
 }
 
+async function loadAuditLogs() {
+  const box = document.getElementById("auditBox");
+  const badge = document.getElementById("auditUpdatedBadge");
+  if (!box) return;
+  const filterVal = document.getElementById("auditFilter")?.value || "";
+  const qs = filterVal ? `?filter_type=${encodeURIComponent(filterVal)}&limit=50` : "?limit=50";
+  try {
+    const logs = await apiFetch(`/api/audit-logs${qs}`);
+    if (badge) badge.textContent = `Updated ${formatDateTime(new Date().toISOString())}`;
+    if (!logs.length) {
+      box.innerHTML = '<div class="alert alert-info">No audit log entries recorded yet for this filter.</div>';
+      return;
+    }
+    box.innerHTML = `
+      <table>
+        <thead>
+          <tr><th>Time</th><th>Role</th><th>Action</th><th>Entity</th><th>Details</th></tr>
+        </thead>
+        <tbody>
+          ${logs
+            .map((row) => {
+              const isView = String(row.action || "").startsWith("view_");
+              const chipCls = isView ? "info" : "ok";
+              const detailsTxt =
+                row.details && Object.keys(row.details).length
+                  ? Object.entries(row.details)
+                      .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : v}`)
+                      .join(" · ")
+                  : "—";
+              return `
+                <tr>
+                  <td class="muted">${escapeHtml(formatDateTime(row.created_at))}</td>
+                  <td><span class="chip">${escapeHtml(roleLabel(row.actor_role || ""))}</span></td>
+                  <td><span class="chip ${chipCls}">${escapeHtml(row.action)}</span></td>
+                  <td class="muted">${escapeHtml(row.entity_type)}${row.entity_id ? ` · ${escapeHtml(String(row.entity_id).slice(0, 8))}` : ""}</td>
+                  <td class="muted">${escapeHtml(detailsTxt)}</td>
+                </tr>`;
+            })
+            .join("")}
+        </tbody>
+      </table>`;
+  } catch (err) {
+    box.innerHTML = `<div class="alert alert-error">${escapeHtml(err.message)}</div>`;
+  }
+}
+
 async function loadAdminData() {
   showMessage("adminError", "", "");
   try {
@@ -65,6 +111,7 @@ async function loadAdminData() {
           </tbody>
         </table>`;
     }
+    await loadAuditLogs();
   } catch (err) {
     showMessage("adminError", "error", err.message);
   }
@@ -161,6 +208,8 @@ document.getElementById("hospForm").addEventListener("submit", async (e) => {
 });
 
 document.getElementById("logoutBtn").addEventListener("click", logout);
+document.getElementById("refreshAuditBtn").addEventListener("click", loadAuditLogs);
+document.getElementById("auditFilter").addEventListener("change", loadAuditLogs);
 
 (async () => {
   adminUser = await requireAuth(["hospital_admin", "super_admin"]);

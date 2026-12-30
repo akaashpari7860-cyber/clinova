@@ -8,7 +8,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.auth import (
@@ -22,6 +25,7 @@ from backend.auth import (
 from backend.config import PROTOTYPE_BANNER, Settings, load_settings
 from backend.matching import fetch_route_geometry
 from backend.queue_service import build_emergency_queue
+from backend.safety import MANUAL_FALLBACK_INFO, SlidingWindowRateLimiter
 from backend.schemas import (
     AmbulanceCaseCreateRequest,
     BedStatusUpdateRequest,
@@ -51,7 +55,14 @@ from backend.storage import DataStore, DemoStore, SupabaseStore
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
 
-def create_app(settings: Settings | None = None, store_override: DataStore | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    store_override: DataStore | None = None,
+    *,
+    enable_rate_limit: Optional[bool] = None,
+    rate_limit_general: int = 120,
+    rate_limit_auth: int = 20,
+) -> FastAPI:
     cfg = settings or load_settings()
 
     app = FastAPI(
@@ -69,6 +80,64 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         app.state.store = None
 
     app.state.settings = cfg
+
+    # Rate limiter: active by default outside automated tests, or when explicitly enabled
+    rate_limit_active = (
+        enable_rate_limit if enable_rate_limit is not None else (cfg.app_env != "test")
+    )
+    limiter = SlidingWindowRateLimiter(window_seconds=60)
+    app.state.rate_limiter = limiter
+
+    @app.middleware("http")
+    async def rate_limit_middleware(request: Request, call_next):  # type: ignore[no-untyped-def]
+        path = request.url.path
+        if rate_limit_active and path.startswith("/api/") and path not in ("/api/health", "/api/config", "/api/safety/fallback"):
+            client_ip = (
+                (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+                or (request.client.host if request.client else "unknown")
+            )
+            is_auth = path in ("/api/auth/login", "/api/auth/signup")
+            bucket = "auth" if is_auth else "api"
+            limit = rate_limit_auth if is_auth else rate_limit_general
+            allowed, retry_after = limiter.check(client_ip, bucket, limit)
+            if not allowed:
+                return JSONResponse(
+                    status_code=429,
+                    headers={"Retry-After": str(retry_after)},
+                    content={
+                        "detail": (
+                            f"Too many requests. Please wait {retry_after} seconds and try again. "
+                            "For urgent cases, use Manual Control Room fallback (108)."
+                        ),
+                        "retry_after": retry_after,
+                    },
+                )
+        return await call_next(request)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+        parts = []
+        for err in exc.errors():
+            loc = ".".join(str(x) for x in err.get("loc", []) if x != "body")
+            msg = err.get("msg", "Invalid value")
+            parts.append(f"{loc}: {msg}" if loc else msg)
+        friendly = "; ".join(parts) if parts else "Invalid input data. Please check all fields."
+        return JSONResponse(
+            status_code=422,
+            content={"detail": friendly, "errors": jsonable_encoder(exc.errors())},
+        )
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+        return JSONResponse(
+            status_code=500,
+            content={
+                "detail": (
+                    "Unexpected server error. Please refresh and try again, or use Manual "
+                    "Control Room fallback (108)."
+                )
+            },
+        )
 
     # -------------------- Health & Public Config --------------------
     @app.get("/api/health")
@@ -101,6 +170,10 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
             ),
         }
 
+    @app.get("/api/safety/fallback")
+    def manual_fallback_guide() -> dict[str, Any]:
+        return MANUAL_FALLBACK_INFO
+
     # -------------------- Authentication --------------------
     @app.post("/api/auth/signup")
     def signup(body: SignupRequest, store: DataStore = Depends(get_store)) -> dict[str, Any]:
@@ -131,7 +204,12 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         ctx: AuthContext = Depends(require_roles("super_admin")),
         store: DataStore = Depends(get_store),
     ) -> dict[str, Any]:
-        return store.create_hospital(body.model_dump(), ctx.user, ctx.token)
+        created = store.create_hospital(body.model_dump(), ctx.user, ctx.token)
+        store.record_audit(
+            ctx.user, ctx.token, "create_hospital", "hospital", created.get("id", ""),
+            {"name": created.get("name")},
+        )
+        return created
 
     @app.patch("/api/hospitals/{hospital_id}/capacity")
     def update_capacity(
@@ -141,7 +219,7 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         store: DataStore = Depends(get_store),
     ) -> dict[str, Any]:
         ensure_hospital_scope(ctx, hospital_id)
-        return store.update_hospital_capacity(
+        updated = store.update_hospital_capacity(
             hospital_id,
             body.model_dump(),
             ctx.user,
@@ -149,6 +227,11 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
             osrm_base_url=cfg.osrm_base_url,
             use_osrm=(cfg.app_env != "test"),
         )
+        store.record_audit(
+            ctx.user, ctx.token, "update_hospital_capacity", "hospital", hospital_id,
+            {"icu_free": body.icu_beds_available, "trauma_free": body.trauma_beds_available},
+        )
+        return updated
 
     @app.post("/api/hospitals/{hospital_id}/simulate-full")
     def simulate_hospital_full(
@@ -158,13 +241,18 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
     ) -> dict[str, Any]:
         """Demo trigger: marks hospital beds full, releases bookings, and live re-routes cases."""
         ensure_hospital_scope(ctx, hospital_id)
-        return store.simulate_hospital_full(
+        res = store.simulate_hospital_full(
             hospital_id,
             ctx.user,
             ctx.token,
             osrm_base_url=cfg.osrm_base_url,
             use_osrm=(cfg.app_env != "test"),
         )
+        store.record_audit(
+            ctx.user, ctx.token, "simulate_hospital_full", "hospital", hospital_id,
+            {"rerouted_count": res.get("rerouted_count", 0)},
+        )
+        return res
 
     @app.put("/api/hospitals/{hospital_id}/blood/{blood_group}")
     def update_blood(
@@ -175,9 +263,14 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         store: DataStore = Depends(get_store),
     ) -> dict[str, Any]:
         ensure_hospital_scope(ctx, hospital_id)
-        return store.update_blood(
+        res = store.update_blood(
             hospital_id, blood_group, body.units_available, ctx.user, ctx.token
         )
+        store.record_audit(
+            ctx.user, ctx.token, "update_blood_stock", "blood_inventory", hospital_id,
+            {"blood_group": blood_group, "units_available": body.units_available},
+        )
+        return res
 
     @app.post("/api/hospitals/{hospital_id}/doctors", status_code=201)
     def add_doctor(
@@ -229,12 +322,17 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         store: DataStore = Depends(get_store),
     ) -> list[dict[str, Any]]:
         ensure_hospital_scope(ctx, hospital_id)
-        return store.upsert_hospital_medicines(
+        res = store.upsert_hospital_medicines(
             hospital_id,
             [item.model_dump() for item in body.items],
             ctx.user,
             ctx.token,
         )
+        store.record_audit(
+            ctx.user, ctx.token, "update_medicine_stock", "medicine_inventory", hospital_id,
+            {"items_updated": [i.medicine_name for i in body.items]},
+        )
+        return res
 
     @app.get("/api/stock-alerts")
     def get_stock_alerts(
@@ -266,9 +364,14 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         store: DataStore = Depends(get_store),
     ) -> dict[str, Any]:
         ensure_hospital_staff_scope(ctx, hospital_id)
-        return store.update_bed_status(
+        res = store.update_bed_status(
             hospital_id, bed_id, body.status, body.case_id, ctx.user, ctx.token
         )
+        store.record_audit(
+            ctx.user, ctx.token, "update_bed_status", "hospital_bed", bed_id,
+            {"hospital_id": hospital_id, "status": body.status},
+        )
+        return res
 
     # -------------------- Cases (Role-Scoped) --------------------
     @app.get("/api/cases")
@@ -288,13 +391,18 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
     ) -> dict[str, Any]:
         created = store.create_case(body.model_dump(), ctx.user, ctx.token)
         # Immediately run deterministic hospital matching & BED/BLOOD/DOCTOR/ROUTING checks
-        return store.match_case_hospital(
+        matched = store.match_case_hospital(
             created["case"]["id"],
             ctx.user,
             ctx.token,
             osrm_base_url=cfg.osrm_base_url,
             use_osrm=(cfg.app_env != "test"),
         )
+        store.record_audit(
+            ctx.user, ctx.token, "create_case", "emergency_case", created["case"]["id"],
+            {"case_code": created["case"].get("case_code"), "severity": created["case"].get("final_severity")},
+        )
+        return matched
 
     @app.get("/api/cases/{case_id}")
     def get_case_detail(
@@ -304,7 +412,12 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         ),
         store: DataStore = Depends(get_store),
     ) -> dict[str, Any]:
-        return store.get_case_detail(case_id, ctx.user, ctx.token)
+        detail = store.get_case_detail(case_id, ctx.user, ctx.token)
+        store.record_audit(
+            ctx.user, ctx.token, "view_case", "emergency_case", case_id,
+            {"case_code": detail.get("case", {}).get("case_code")},
+        )
+        return detail
 
     @app.post("/api/cases/{case_id}/match")
     def match_case_hospital(
@@ -346,7 +459,11 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         ),
         store: DataStore = Depends(get_store),
     ) -> dict[str, Any]:
-        return store.get_patient_history(case_id, ctx.user, ctx.token)
+        hist = store.get_patient_history(case_id, ctx.user, ctx.token)
+        store.record_audit(
+            ctx.user, ctx.token, "view_patient_history", "emergency_case", case_id, {}
+        )
+        return hist
 
     @app.post("/api/cases/{case_id}/history", status_code=201)
     def add_patient_history_entry(
@@ -357,7 +474,12 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         ),
         store: DataStore = Depends(get_store),
     ) -> dict[str, Any]:
-        return store.add_patient_history_entry(case_id, body.model_dump(), ctx.user, ctx.token)
+        res = store.add_patient_history_entry(case_id, body.model_dump(), ctx.user, ctx.token)
+        store.record_audit(
+            ctx.user, ctx.token, "add_patient_history", "emergency_case", case_id,
+            {"entry_type": body.entry_type, "title": body.title},
+        )
+        return res
 
     # -------------------- Nurse Handover Notes (Staff Only) --------------------
     @app.get("/api/cases/{case_id}/nurse-notes")
@@ -379,7 +501,12 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         ),
         store: DataStore = Depends(get_store),
     ) -> dict[str, Any]:
-        return store.add_nurse_note(case_id, body.model_dump(), ctx.user, ctx.token)
+        res = store.add_nurse_note(case_id, body.model_dump(), ctx.user, ctx.token)
+        store.record_audit(
+            ctx.user, ctx.token, "add_nurse_note", "emergency_case", case_id,
+            {"shift": body.shift},
+        )
+        return res
 
     @app.patch("/api/cases/{case_id}/severity")
     def raise_case_severity(
@@ -390,9 +517,14 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         ),
         store: DataStore = Depends(get_store),
     ) -> dict[str, Any]:
-        return store.raise_case_severity(
+        res = store.raise_case_severity(
             case_id, body.new_severity, body.reason, ctx.user, ctx.token
         )
+        store.record_audit(
+            ctx.user, ctx.token, "raise_severity", "emergency_case", case_id,
+            {"new_severity": body.new_severity},
+        )
+        return res
 
     @app.post("/api/cases/{case_id}/cancel")
     def cancel_case(
@@ -403,7 +535,9 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         ),
         store: DataStore = Depends(get_store),
     ) -> dict[str, Any]:
-        return store.release_case(case_id, "cancelled", body.reason, ctx.user, ctx.token)
+        res = store.release_case(case_id, "cancelled", body.reason, ctx.user, ctx.token)
+        store.record_audit(ctx.user, ctx.token, "cancel_case", "emergency_case", case_id, {})
+        return res
 
     @app.post("/api/cases/{case_id}/discharge")
     def discharge_case(
@@ -412,7 +546,9 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         ctx: AuthContext = Depends(require_roles("doctor", "hospital_admin", "super_admin")),
         store: DataStore = Depends(get_store),
     ) -> dict[str, Any]:
-        return store.release_case(case_id, "discharged", body.reason, ctx.user, ctx.token)
+        res = store.release_case(case_id, "discharged", body.reason, ctx.user, ctx.token)
+        store.record_audit(ctx.user, ctx.token, "discharge_case", "emergency_case", case_id, {})
+        return res
 
     @app.get("/api/cases/{case_id}/discharge-summary")
     def get_discharge_summary(
@@ -431,7 +567,12 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         ctx: AuthContext = Depends(require_roles("doctor", "hospital_admin", "super_admin")),
         store: DataStore = Depends(get_store),
     ) -> dict[str, Any]:
-        return store.create_discharge_summary(case_id, body.model_dump(), ctx.user, ctx.token)
+        res = store.create_discharge_summary(case_id, body.model_dump(), ctx.user, ctx.token)
+        store.record_audit(
+            ctx.user, ctx.token, "create_discharge_summary", "emergency_case", case_id,
+            {"outcome": body.outcome},
+        )
+        return res
 
     @app.post("/api/cases/{case_id}/arrive")
     def mark_case_arrived(
@@ -502,7 +643,12 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         ctx: AuthContext = Depends(require_roles("doctor", "hospital_admin", "super_admin")),
         store: DataStore = Depends(get_store),
     ) -> dict[str, Any]:
-        return store.accept_request(request_id, body.note, ctx.user, ctx.token)
+        res = store.accept_request(request_id, body.note, ctx.user, ctx.token)
+        store.record_audit(
+            ctx.user, ctx.token, "accept_request", "hospital_request", request_id,
+            {"bed_type": res.get("bed_type_reserved"), "blood_group": res.get("blood_group_reserved")},
+        )
+        return res
 
     @app.post("/api/requests/{request_id}/reject")
     def reject_request(
@@ -511,7 +657,7 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         ctx: AuthContext = Depends(require_roles("doctor", "hospital_admin", "super_admin")),
         store: DataStore = Depends(get_store),
     ) -> dict[str, Any]:
-        return store.reject_request(
+        res = store.reject_request(
             request_id,
             body.note,
             ctx.user,
@@ -519,6 +665,11 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
             osrm_base_url=cfg.osrm_base_url,
             use_osrm=(cfg.app_env != "test"),
         )
+        store.record_audit(
+            ctx.user, ctx.token, "reject_request", "hospital_request", request_id,
+            {"note": body.note},
+        )
+        return res
 
     # -------------------- Shadow Mode & Live Alerts --------------------
     @app.get("/api/shadow-mode")
@@ -576,7 +727,7 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         ctx: AuthContext = Depends(require_roles("ambulance", "super_admin")),
         store: DataStore = Depends(get_store),
     ) -> dict[str, Any]:
-        return store.run_mass_accident(
+        res = store.run_mass_accident(
             body.incident_name,
             body.lat,
             body.lng,
@@ -584,6 +735,11 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
             ctx.user,
             ctx.token,
         )
+        store.record_audit(
+            ctx.user, ctx.token, "run_mass_accident", "mass_accident", "",
+            {"incident_name": body.incident_name, "patient_count": body.patient_count},
+        )
+        return res
 
     @app.post("/api/mass-accident/clear-demo")
     def clear_mass_accident(
@@ -591,6 +747,17 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         store: DataStore = Depends(get_store),
     ) -> dict[str, Any]:
         return store.clear_mass_accident_demo(ctx.user, ctx.token)
+
+    # -------------------- Audit Logs (Views & Changes) --------------------
+    @app.get("/api/audit-logs")
+    def list_audit_logs(
+        limit: int = 100,
+        filter_type: Optional[str] = None,
+        ctx: AuthContext = Depends(require_roles("hospital_admin", "super_admin")),
+        store: DataStore = Depends(get_store),
+    ) -> list[dict[str, Any]]:
+        prefix = filter_type if filter_type in ("view", "change") else None
+        return store.list_audit_logs(ctx.user, ctx.token, limit=limit, action_prefix=prefix)
 
     # -------------------- Admin & Patient Linking --------------------
     @app.get("/api/admin/users")
@@ -606,7 +773,12 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         ctx: AuthContext = Depends(require_roles("super_admin")),
         store: DataStore = Depends(get_store),
     ) -> dict[str, Any]:
-        return store.create_staff_user(body.model_dump(), ctx.user, ctx.token)
+        created = store.create_staff_user(body.model_dump(), ctx.user, ctx.token)
+        store.record_audit(
+            ctx.user, ctx.token, "create_staff_user", "profile", created.get("id", ""),
+            {"role": created.get("role")},
+        )
+        return created
 
     @app.patch("/api/admin/users/{user_id}")
     def update_user_role(
@@ -617,7 +789,12 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
     ) -> dict[str, Any]:
         if user_id == ctx.user["id"] and body.role != "super_admin":
             raise HTTPException(400, "You cannot remove your own super_admin role.")
-        return store.update_user_role(user_id, body.model_dump(), ctx.user, ctx.token)
+        updated = store.update_user_role(user_id, body.model_dump(), ctx.user, ctx.token)
+        store.record_audit(
+            ctx.user, ctx.token, "update_user_role", "profile", user_id,
+            {"role": body.role},
+        )
+        return updated
 
     @app.post("/api/admin/link-patient")
     def link_patient(
@@ -625,7 +802,12 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         ctx: AuthContext = Depends(require_roles("hospital_admin", "super_admin")),
         store: DataStore = Depends(get_store),
     ) -> dict[str, Any]:
-        return store.link_patient_to_case(body.patient_email, body.case_id, ctx.user, ctx.token)
+        res = store.link_patient_to_case(body.patient_email, body.case_id, ctx.user, ctx.token)
+        store.record_audit(
+            ctx.user, ctx.token, "link_patient", "emergency_case", body.case_id,
+            {"linked": True},
+        )
+        return res
 
     # -------------------- Patient Portal --------------------
     @app.get("/api/patient/me")
@@ -633,7 +815,11 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         ctx: AuthContext = Depends(require_roles("patient")),
         store: DataStore = Depends(get_store),
     ) -> dict[str, Any]:
-        return store.get_patient_portal(ctx.user, ctx.token)
+        data = store.get_patient_portal(ctx.user, ctx.token)
+        store.record_audit(
+            ctx.user, ctx.token, "view_patient_portal", "patient_portal", ctx.user.get("id", ""), {}
+        )
+        return data
 
     # -------------------- Static Frontend --------------------
     if FRONTEND_DIR.exists():
