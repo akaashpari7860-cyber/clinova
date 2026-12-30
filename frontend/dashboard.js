@@ -152,7 +152,11 @@ function renderCases(cases) {
                   <td>${escapeHtml(c.patient_name)} (${escapeHtml(c.age)}y)</td>
                   <td>${escapeHtml(c.injury_type)}</td>
                   <td><span class="chip ${sevCls}">${escapeHtml((c.final_severity || "").toUpperCase())}</span><span class="muted">${escapeHtml(scoreTxt)}</span></td>
-                  <td>${escapeHtml(hospMap[c.assigned_hospital_id] || "Unassigned")}</td>
+                  <td>${
+                    c.status === "manual_control_room"
+                      ? '<span class="chip danger">CALL CONTROL ROOM</span>'
+                      : escapeHtml(hospMap[c.assigned_hospital_id] || "Unassigned")
+                  }</td>
                   <td><span class="chip">${escapeHtml(c.status)}</span></td>
                   <td class="muted">${escapeHtml(formatDateTime(c.updated_at))}</td>
                 </tr>`;

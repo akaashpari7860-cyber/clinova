@@ -22,6 +22,7 @@ import httpx
 from fastapi import HTTPException
 
 from backend.config import Settings
+from backend.matching import match_hospitals
 from backend.news2 import calculate_news2, can_raise_severity
 
 
@@ -102,6 +103,17 @@ class DataStore:
 
     def raise_case_severity(
         self, case_id: str, new_severity: str, reason: str, user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def match_case_hospital(
+        self,
+        case_id: str,
+        user: dict[str, Any],
+        token: str,
+        *,
+        osrm_base_url: str = "https://router.project-osrm.org",
+        use_osrm: bool = True,
     ) -> dict[str, Any]:
         raise NotImplementedError
 
@@ -611,6 +623,75 @@ class SupabaseStore(DataStore):
                 },
             )
         return self.get_case_detail(case_id, user, token)
+
+    def match_case_hospital(
+        self,
+        case_id: str,
+        user: dict[str, Any],
+        token: str,
+        *,
+        osrm_base_url: str = "https://router.project-osrm.org",
+        use_osrm: bool = True,
+    ) -> dict[str, Any]:
+        detail = self.get_case_detail(case_id, user, token)
+        case = detail["case"]
+        hospitals = self.list_hospitals(user, token)
+        result = match_hospitals(
+            case,
+            hospitals,
+            osrm_base_url=osrm_base_url,
+            use_osrm=use_osrm,
+        )
+
+        if result["matched"] and result["recommended"]:
+            best = result["recommended"]
+            patch_data = {
+                "assigned_hospital_id": best["hospital_id"],
+                "match_reason": best["match_reason"],
+                "travel_minutes": best["travel_minutes"],
+                "travel_is_estimate": best["travel_is_estimate"],
+                "status": "awaiting_hospital",
+            }
+            target_hid = best["hospital_id"]
+        else:
+            patch_data = {
+                "assigned_hospital_id": None,
+                "match_reason": result["control_room_message"],
+                "travel_minutes": None,
+                "travel_is_estimate": False,
+                "status": "manual_control_room",
+            }
+            target_hid = None
+
+        with httpx.Client(timeout=self.timeout) as client:
+            upd_resp = client.patch(
+                f"{self.url}/rest/v1/emergency_cases",
+                headers=self._user_headers(token, prefer="return=representation"),
+                params={"id": f"eq.{case_id}"},
+                json=patch_data,
+            )
+            self._handle_response(upd_resp, "Could not save hospital match result.")
+
+            ev_rows = [
+                {
+                    "case_id": case_id,
+                    "hospital_id": target_hid,
+                    "step_name": chk["step_name"],
+                    "status": chk["status"],
+                    "message": chk["message"],
+                    "actor_id": user["id"],
+                }
+                for chk in result["checks"]
+            ]
+            client.post(
+                f"{self.url}/rest/v1/case_events",
+                headers=self._user_headers(token),
+                json=ev_rows,
+            )
+
+        updated = self.get_case_detail(case_id, user, token)
+        updated["match"] = result
+        return updated
 
     def link_patient_to_case(
         self, patient_email: str, case_id: str, user: dict[str, Any], token: str
@@ -1377,6 +1458,61 @@ class DemoStore(DataStore):
             }
         )
         return self.get_case_detail(case_id, user, token)
+
+    def match_case_hospital(
+        self,
+        case_id: str,
+        user: dict[str, Any],
+        token: str,
+        *,
+        osrm_base_url: str = "https://router.project-osrm.org",
+        use_osrm: bool = True,
+    ) -> dict[str, Any]:
+        detail = self.get_case_detail(case_id, user, token)
+        case = self.state["cases"][detail["case"]["id"]]
+        hospitals = self.list_hospitals(user, token)
+        result = match_hospitals(
+            case,
+            hospitals,
+            osrm_base_url=osrm_base_url,
+            use_osrm=use_osrm,
+        )
+
+        now = utc_now_iso()
+        if result["matched"] and result["recommended"]:
+            best = result["recommended"]
+            case["assigned_hospital_id"] = best["hospital_id"]
+            case["match_reason"] = best["match_reason"]
+            case["travel_minutes"] = best["travel_minutes"]
+            case["travel_is_estimate"] = best["travel_is_estimate"]
+            case["status"] = "awaiting_hospital"
+            target_hid = best["hospital_id"]
+        else:
+            case["assigned_hospital_id"] = None
+            case["match_reason"] = result["control_room_message"]
+            case["travel_minutes"] = None
+            case["travel_is_estimate"] = False
+            case["status"] = "manual_control_room"
+            target_hid = None
+
+        case["updated_at"] = now
+        for chk in result["checks"]:
+            self.state["events"].append(
+                {
+                    "id": str(uuid.uuid4()),
+                    "case_id": case_id,
+                    "hospital_id": target_hid,
+                    "step_name": chk["step_name"],
+                    "status": chk["status"],
+                    "message": chk["message"],
+                    "actor_id": user["id"],
+                    "created_at": utc_now_iso(),
+                }
+            )
+
+        updated = self.get_case_detail(case_id, user, token)
+        updated["match"] = result
+        return updated
 
     def link_patient_to_case(
         self, patient_email: str, case_id: str, user: dict[str, Any], token: str

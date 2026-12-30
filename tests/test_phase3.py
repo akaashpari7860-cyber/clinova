@@ -75,7 +75,7 @@ def test_ambulance_creates_case_and_starts_event_timeline(client: TestClient) ->
     case = body["case"]
     assert case["case_code"].startswith("CLN-")
     assert case["patient_name"] == "Arun Prasad (Fake)"
-    assert case["status"] == "created"
+    assert case["status"] in ("created", "awaiting_hospital", "manual_control_room")
     assert len(body["events"]) >= 2
     intake_ev = next(e for e in body["events"] if e["step_name"] == "INTAKE")
     assert intake_ev["status"] == "ok"
@@ -135,12 +135,21 @@ def test_only_ambulance_and_super_admin_can_create_cases(client: TestClient) -> 
         r = client.post("/api/cases", headers=h, json=valid_payload())
         assert r.status_code == 403, f"{email} should not be able to create cases"
 
-    # Super admin CAN create a case
+    # Super admin CAN create a case (in Anna Nagar so it routes away from Guindy)
     sa_h = login_headers(client, "superadmin@clinova.demo")
-    ok = client.post("/api/cases", headers=sa_h, json=valid_payload())
+    ok = client.post(
+        "/api/cases",
+        headers=sa_h,
+        json=valid_payload(
+            pickup_address="Anna Nagar Tower, Chennai",
+            pickup_lat=13.0858,
+            pickup_lng=80.2102,
+            needs_blood=False,
+        ),
+    )
     assert ok.status_code == 201
     new_case_id = ok.json()["case"]["id"]
 
-    # Doctor cannot view an unassigned case from another flow
+    # Guindy doctor cannot view a case assigned to another hospital
     doc_h = login_headers(client, "doctor@clinova.demo")
     assert client.get(f"/api/cases/{new_case_id}", headers=doc_h).status_code == 404

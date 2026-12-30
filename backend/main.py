@@ -186,7 +186,15 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         ctx: AuthContext = Depends(require_roles("ambulance", "super_admin")),
         store: DataStore = Depends(get_store),
     ) -> dict[str, Any]:
-        return store.create_case(body.model_dump(), ctx.user, ctx.token)
+        created = store.create_case(body.model_dump(), ctx.user, ctx.token)
+        # Immediately run deterministic hospital matching & BED/BLOOD/DOCTOR/ROUTING checks
+        return store.match_case_hospital(
+            created["case"]["id"],
+            ctx.user,
+            ctx.token,
+            osrm_base_url=cfg.osrm_base_url,
+            use_osrm=(cfg.app_env != "test"),
+        )
 
     @app.get("/api/cases/{case_id}")
     def get_case_detail(
@@ -197,6 +205,20 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         store: DataStore = Depends(get_store),
     ) -> dict[str, Any]:
         return store.get_case_detail(case_id, ctx.user, ctx.token)
+
+    @app.post("/api/cases/{case_id}/match")
+    def match_case_hospital(
+        case_id: str,
+        ctx: AuthContext = Depends(require_roles("ambulance", "super_admin")),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        return store.match_case_hospital(
+            case_id,
+            ctx.user,
+            ctx.token,
+            osrm_base_url=cfg.osrm_base_url,
+            use_osrm=(cfg.app_env != "test"),
+        )
 
     @app.patch("/api/cases/{case_id}/severity")
     def raise_case_severity(

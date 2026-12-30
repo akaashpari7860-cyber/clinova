@@ -1,6 +1,7 @@
 /* Clinova Ambulance Intake Page (Phase 3) */
 
 let ambUser = null;
+let hospitalsById = {};
 
 function syncPregnancyToggle() {
   const sex = document.getElementById("sex").value;
@@ -125,6 +126,58 @@ function renderSelectedCase(detail) {
       </form>`
     : `<p class="muted" style="margin:10px 0"><strong>Priority lock:</strong> Already at HIGH priority. Severity cannot be lowered.</p>`;
 
+  const hosp = hospitalsById[c.assigned_hospital_id] || null;
+  const match = detail.match || null;
+  let matchBannerHtml = "";
+  if (c.status === "manual_control_room" || (match && match.control_room_alert)) {
+    matchBannerHtml = `
+      <div class="alert alert-error" style="border:2px solid var(--danger);font-size:15px">
+        <strong>⚠ CALL EMERGENCY CONTROL ROOM (108) IMMEDIATELY</strong><br>
+        ${escapeHtml(c.match_reason || (match && match.control_room_message) || "No qualifying hospital found.")}
+      </div>`;
+  } else if (c.assigned_hospital_id) {
+    const travelTxt =
+      c.travel_minutes !== null && c.travel_minutes !== undefined
+        ? `${c.travel_is_estimate ? "~" : ""}${Math.round(Number(c.travel_minutes))} min${c.travel_is_estimate ? " (estimate)" : ""}`
+        : "";
+    matchBannerHtml = `
+      <div class="alert alert-info" style="border:1.5px solid var(--accent)">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+          <div>
+            <strong>Recommended Hospital (by Python code):</strong>
+            ${escapeHtml(hosp ? hosp.name : c.assigned_hospital_id)}
+            ${hosp ? `<span class="muted">(${escapeHtml(hosp.area)} · ${escapeHtml(hosp.phone)})</span>` : ""}
+          </div>
+          ${travelTxt ? `<span class="chip info">${escapeHtml(travelTxt)}</span>` : ""}
+        </div>
+        ${c.match_reason ? `<div style="margin-top:6px"><strong>Why chosen:</strong> ${escapeHtml(c.match_reason)}</div>` : ""}
+      </div>`;
+  }
+
+  let matchDetailsHtml = "";
+  if (match) {
+    const alts = (match.alternatives || [])
+      .map(
+        (a) =>
+          `<li><strong>${escapeHtml(a.hospital_name)}</strong> — ${escapeHtml(a.match_reason)}</li>`
+      )
+      .join("");
+    const skipped = (match.disqualified || [])
+      .map(
+        (d) =>
+          `<li><strong>${escapeHtml(d.hospital_name)}</strong>: ${escapeHtml((d.reasons || []).join("; "))}</li>`
+      )
+      .join("");
+    if (alts || skipped) {
+      matchDetailsHtml = `
+        <details style="margin:10px 0">
+          <summary style="cursor:pointer;font-weight:600;color:var(--accent)">See all hospital checks (alternatives &amp; skipped)</summary>
+          ${alts ? `<p class="muted" style="margin:8px 0 4px"><strong>Other qualifying hospitals:</strong></p><ul style="margin:0 0 8px 18px;font-size:13px">${alts}</ul>` : ""}
+          ${skipped ? `<p class="muted" style="margin:8px 0 4px"><strong>Filtered out (did not qualify):</strong></p><ul style="margin:0 0 8px 18px;font-size:13px">${skipped}</ul>` : ""}
+        </details>`;
+    }
+  }
+
   box.innerHTML = `
     <div class="chips" style="margin-bottom:10px">
       <span class="chip info">${escapeHtml(c.case_code)}</span>
@@ -133,6 +186,13 @@ function renderSelectedCase(detail) {
       <span class="chip">Status: ${escapeHtml(c.status)}</span>
       <span class="chip">Blood: ${escapeHtml(c.blood_group)}${c.needs_blood ? " (Bleeding)" : ""}</span>
       ${c.is_pregnant ? '<span class="chip warn">Pregnant</span>' : ""}
+    </div>
+
+    ${matchBannerHtml}
+    ${matchDetailsHtml}
+
+    <div style="margin:10px 0">
+      <button type="button" class="btn-secondary btn-sm" id="rematchBtn" data-case-id="${escapeHtml(c.id)}">Re-check Best Hospital</button>
     </div>
 
     <div class="alert ${bannerCls}">
@@ -172,6 +232,26 @@ function renderSelectedCase(detail) {
         : '<p class="muted">No timeline events yet.</p>'
     }
   `;
+
+  const rematchBtn = document.getElementById("rematchBtn");
+  if (rematchBtn) {
+    rematchBtn.addEventListener("click", async () => {
+      rematchBtn.disabled = true;
+      rematchBtn.textContent = "Checking hospitals...";
+      try {
+        const updated = await apiFetch(
+          `/api/cases/${encodeURIComponent(rematchBtn.dataset.caseId)}/match`,
+          { method: "POST" }
+        );
+        renderSelectedCase(updated);
+        await loadCases();
+      } catch (err) {
+        showMessage("pageMsg", "error", err.message);
+        rematchBtn.disabled = false;
+        rematchBtn.textContent = "Re-check Best Hospital";
+      }
+    });
+  }
 
   const raiseForm = document.getElementById("raiseSeverityForm");
   if (raiseForm) {
@@ -218,7 +298,11 @@ async function loadCases() {
   const box = document.getElementById("casesList");
   box.innerHTML = '<p class="muted">Loading cases...</p>';
   try {
-    const list = await apiFetch("/api/cases");
+    const [hospitals, list] = await Promise.all([
+      apiFetch("/api/hospitals"),
+      apiFetch("/api/cases"),
+    ]);
+    hospitalsById = Object.fromEntries(hospitals.map((h) => [h.id, h]));
     if (!list.length) {
       box.innerHTML = '<div class="alert alert-info">No ambulance cases created yet. Use the form above to add a fake demo case.</div>';
       return;
@@ -232,8 +316,8 @@ async function loadCases() {
               <th>Patient (Fake)</th>
               <th>Injury</th>
               <th>NEWS2 / Priority</th>
+              <th>Matched Hospital</th>
               <th>Blood</th>
-              <th>Status</th>
               <th>Action</th>
             </tr>
           </thead>
@@ -246,6 +330,17 @@ async function loadCases() {
                     : c.news2_score === null || c.news2_score === undefined
                     ? "—"
                     : `NEWS2 ${c.news2_score}`;
+                  const h = hospitalsById[c.assigned_hospital_id];
+                  const hospCell =
+                    c.status === "manual_control_room"
+                      ? '<span class="chip danger">CALL CONTROL ROOM</span>'
+                      : h
+                      ? `${escapeHtml(h.name)}${
+                          c.travel_minutes !== null && c.travel_minutes !== undefined
+                            ? `<div class="muted">${c.travel_is_estimate ? "~" : ""}${Math.round(Number(c.travel_minutes))} min${c.travel_is_estimate ? " (estimate)" : ""}</div>`
+                            : ""
+                        }`
+                      : '<span class="muted">Pending</span>';
                   return `
                 <tr>
                   <td><strong>${escapeHtml(c.case_code)}</strong></td>
@@ -255,8 +350,8 @@ async function loadCases() {
                     <span class="chip ${severityChipClass(c.final_severity)}">${escapeHtml((c.final_severity || "").toUpperCase())}</span>
                     <span class="muted">${escapeHtml(scoreTxt)}</span>
                   </td>
+                  <td>${hospCell}</td>
                   <td>${escapeHtml(c.blood_group)}${c.needs_blood ? ' <span class="chip danger">Bleeding</span>' : ""}</td>
-                  <td><span class="chip">${escapeHtml(c.status)}</span></td>
                   <td><button type="button" class="btn-secondary btn-sm" data-view-case="${escapeHtml(c.id)}">View</button></td>
                 </tr>`;
                 }
