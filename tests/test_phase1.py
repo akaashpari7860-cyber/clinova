@@ -368,6 +368,11 @@ def test_sql_files_have_schema_rls_and_five_chennai_hospitals() -> None:
         assert f"ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY;" in rls_sql
     assert seed_sql.count("Chennai") >= 5
     assert "super_admin" in boot_sql
+    # Ensure guard_profile_role_change allows SQL Editor bootstrap via session_user (never current_user)
+    for sql_text in (rls_sql, boot_sql):
+        assert "session_user IN ('postgres', 'supabase_admin')" in sql_text
+        assert "auth.uid() IS NULL" in sql_text
+        assert "current_user IN" not in sql_text
 
 
 def test_rls_policies_have_no_cross_table_subquery_recursion() -> None:

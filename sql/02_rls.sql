@@ -104,8 +104,15 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
-    -- Allow service_role (SQL Editor / admin API) and super_admin
+    -- Allow service_role, direct SQL Editor owner (no JWT/auth.uid), or super_admin.
+    -- Website users always connect via PostgREST as session_user = 'authenticator',
+    -- so this guard stays strictly active for all website users.
     IF current_setting('request.jwt.claim.role', true) = 'service_role'
+       OR (
+           session_user IN ('postgres', 'supabase_admin')
+           AND auth.uid() IS NULL
+           AND COALESCE(current_setting('request.jwt.claim.role', true), '') = ''
+       )
        OR public.current_user_role() = 'super_admin' THEN
         RETURN NEW;
     END IF;
