@@ -19,6 +19,7 @@ Clinova is a student prototype for coordinating ambulances and hospitals in Chen
 - **Phase 12 (Complete):** **Emergency Queue** (`/queue.html`) sorted strictly by priority (**High → Medium → Low**, then NEWS2 score, then earliest arrival), with live hospital/priority filters and **Mark Arrived** control.
 - **Phase 13 (Complete):** **Nurse Handover Notes** (`/notes.html`) for structured shift/transfer notes and "watch next" items (staff only, scoped by hospital + RLS, logged to event timeline).
 - **Phase 14 (Complete):** **Discharge Summary** (`/discharge.html`) that records outcome, care summary, and follow-up instructions, closes the case, **automatically frees the booked bed and reserved resources**, and displays the summary in the Patient's My Care portal.
+- **Phase 15 (Complete):** **Low Blood & Medicine Stock Alerts** (`/stock.html` + Dashboard alert banner) flagging out-of-stock (0 units) and low blood (&le; 2 units) or low emergency medicine supplies (&le; minimum threshold), with role-scoped restock controls for Hospital Admins (own hospital) and Super Admins.
 
 ## Planned Order
 1. Setup, SQL + RLS, Chennai seed, Login, Capacity Dashboard, Patient Portal *(Done)*
@@ -35,7 +36,7 @@ Clinova is a student prototype for coordinating ambulances and hospitals in Chen
 12. Emergency Queue (sorted by priority) *(Done)*
 13. Nurse Handover Notes *(Done)*
 14. Discharge Summary (frees the bed) *(Done)*
-15. Low Blood & Medicine Stock Alerts
+15. Low Blood & Medicine Stock Alerts *(Done)*
 16. Safety, Audit Log & Full Tests
 17. Deploy on Render Free & Docs
 
@@ -72,7 +73,8 @@ Open your Supabase project → **SQL Editor**, and run these files in order:
 6. `sql/08_patient_history.sql` (patient visits, allergies, and medicines history table, RLS, and seed)
 7. `sql/09_nurse_notes.sql` (staff-only nurse handover notes table, RLS, and seed)
 8. `sql/10_discharge_summaries.sql` (discharge summaries table and RLS)
-9. Sign up once on `/login.html` (this creates a `patient` account), then run `sql/04_bootstrap_super_admin.sql` (with your email) to promote yourself to `super_admin`.
+9. `sql/11_medicine_stock.sql` (emergency medicine & supplies stock table, RLS, and Chennai demo seed)
+10. Sign up once on `/login.html` (this creates a `patient` account), then run `sql/04_bootstrap_super_admin.sql` (with your email) to promote yourself to `super_admin`.
 
 ### 4. Start the website
 ```powershell

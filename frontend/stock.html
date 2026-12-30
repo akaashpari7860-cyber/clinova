@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clinova — Low Blood &amp; Medicine Stock Alerts</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="prototype-banner">Prototype - fake data - not for real medical use</div>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="index.html" class="brand">
+        <div class="brand-mark">+</div>
+        <div>
+          <div class="brand-title">Clinova · Stock Alerts</div>
+          <small id="who">Loading account...</small>
+        </div>
+      </a>
+      <div class="nav-actions">
+        <a href="index.html" class="nav-link">Home</a>
+        <a href="dashboard.html" class="btn btn-secondary btn-sm">Dashboard</a>
+        <a href="beds.html" class="btn btn-secondary btn-sm">Bed Map</a>
+        <a href="queue.html" class="btn btn-secondary btn-sm">Queue</a>
+        <button type="button" class="btn-secondary btn-sm" id="refreshBtn">Refresh</button>
+        <button type="button" class="btn-secondary btn-sm" id="logoutBtn">Log Out</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="stockPageMsg"></div>
+
+    <section class="summary-grid">
+      <div class="stat-card">
+        <div class="stat-label">Total Stock Alerts</div>
+        <div class="stat-value" id="statTotal">--</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Out of Stock (Critical)</div>
+        <div class="stat-value" id="statCritical">--</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Low Blood Alerts</div>
+        <div class="stat-value" id="statBlood">--</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Low Medicine Alerts</div>
+        <div class="stat-value" id="statMedicine">--</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="form-grid" style="align-items:end">
+        <div class="form-row" style="margin-bottom:0">
+          <label for="hospitalFilter">Filter by Chennai Hospital</label>
+          <select id="hospitalFilter"></select>
+        </div>
+        <div style="text-align:right">
+          <span class="chip info" id="lastUpdatedBadge">Checking stock...</span>
+        </div>
+      </div>
+      <p class="muted" id="stockRoleHint" style="margin:10px 0 0">
+        Alerts trigger automatically when blood is at &le; 2 units (0 = Out of Stock) or a medicine/supply is at or below its minimum threshold.
+      </p>
+    </section>
+
+    <section class="card">
+      <div class="hospital-header" style="margin-bottom:8px">
+        <div>
+          <h2 style="margin:0">Active Low Blood &amp; Medicine Alerts</h2>
+          <p class="muted" style="margin:0">Sorted by urgency: Out of Stock (Critical) first, then Low Stock.</p>
+        </div>
+        <span class="chip ok" id="alertsCountBadge">Checking...</span>
+      </div>
+      <div id="alertsListBox"><p class="muted">Loading alerts...</p></div>
+    </section>
+
+    <section class="card">
+      <div class="hospital-header" style="margin-bottom:8px">
+        <div>
+          <h2 style="margin:0">Hospital Blood &amp; Medicine Inventory</h2>
+          <p class="muted" id="inventoryTitleHint" style="margin:0">Select a single hospital below to view or restock its blood and emergency supplies.</p>
+        </div>
+      </div>
+
+      <div class="form-row" style="max-width:420px">
+        <label for="inventoryHospitalSelect">Inspect / Manage Hospital</label>
+        <select id="inventoryHospitalSelect"></select>
+      </div>
+
+      <div id="inventoryActionMsg"></div>
+
+      <h3 style="margin-top:16px">Blood Bank Stock (Alert at &le; 2 units)</h3>
+      <div id="bloodTableBox"><p class="muted">Loading blood inventory...</p></div>
+
+      <form id="bloodRestockForm" class="hidden" style="margin-top:12px;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--bg)">
+        <div class="form-grid" style="align-items:end">
+          <div class="form-row" style="margin-bottom:0">
+            <label for="restockBloodGroup">Blood Group</label>
+            <select id="restockBloodGroup">
+              <option>O-</option><option>O+</option><option>A-</option><option>A+</option>
+              <option>B-</option><option>B+</option><option>AB-</option><option>AB+</option>
+            </select>
+          </div>
+          <div class="form-row" style="margin-bottom:0">
+            <label for="restockBloodUnits">New Units Available</label>
+            <input type="number" id="restockBloodUnits" min="0" max="500" value="6" required>
+          </div>
+          <div>
+            <button type="submit" class="btn-sm">Update Blood Units</button>
+          </div>
+        </div>
+      </form>
+
+      <h3 style="margin-top:22px">Emergency Medicines &amp; Supplies</h3>
+      <div id="medicineTableBox"><p class="muted">Loading medicines...</p></div>
+
+      <form id="addMedicineForm" class="hidden" style="margin-top:14px;padding:14px;border:1px solid var(--border);border-radius:12px;background:var(--bg)">
+        <h3 style="margin-top:0;font-size:15px">Add or Restock Medicine / Supply (Fake Demo Data)</h3>
+        <div class="form-grid">
+          <div class="form-row">
+            <label for="medName">Item Name</label>
+            <input type="text" id="medName" required minlength="2" maxlength="120" placeholder="e.g. Epinephrine Auto-Injector (Demo)">
+          </div>
+          <div class="form-row">
+            <label for="medCategory">Category</label>
+            <select id="medCategory">
+              <option value="Fluids">Fluids</option>
+              <option value="Trauma">Trauma</option>
+              <option value="Airway">Airway</option>
+              <option value="Cardiac">Cardiac</option>
+              <option value="Blood Support">Blood Support</option>
+              <option value="Emergency" selected>Emergency</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label for="medUnits">Units Available</label>
+            <input type="number" id="medUnits" min="0" max="10000" value="12" required>
+          </div>
+          <div class="form-row">
+            <label for="medThreshold">Low Alert Threshold</label>
+            <input type="number" id="medThreshold" min="0" max="1000" value="5" required>
+          </div>
+          <div class="form-row">
+            <label for="medUnitLabel">Unit Label</label>
+            <input type="text" id="medUnitLabel" maxlength="30" value="packs" required>
+          </div>
+        </div>
+        <button type="submit" class="btn-sm">Save Medicine Stock</button>
+      </form>
+    </section>
+  </main>
+
+  <script src="common.js"></script>
+  <script src="stock.js"></script>
+</body>
+</html>

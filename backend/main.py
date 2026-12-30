@@ -6,7 +6,7 @@ Prototype - fake data - not for real medical use.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
@@ -37,6 +37,7 @@ from backend.schemas import (
     LinkPatientRequest,
     LoginRequest,
     MassAccidentRequest,
+    MedicineStockUpdateRequest,
     NurseNoteCreateRequest,
     PatientHistoryCreateRequest,
     ReleaseCaseRequest,
@@ -208,6 +209,42 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
     ) -> dict[str, Any]:
         ensure_hospital_scope(ctx, hospital_id)
         return store.upsert_equipment(hospital_id, body.model_dump(), ctx.user, ctx.token)
+
+    # -------------------- Medicine Stock & Low-Stock Alerts --------------------
+    @app.get("/api/hospitals/{hospital_id}/medicines")
+    def list_hospital_medicines(
+        hospital_id: str,
+        ctx: AuthContext = Depends(
+            require_roles("ambulance", "doctor", "hospital_admin", "super_admin")
+        ),
+        store: DataStore = Depends(get_store),
+    ) -> list[dict[str, Any]]:
+        return store.list_hospital_medicines(hospital_id, ctx.user, ctx.token)
+
+    @app.put("/api/hospitals/{hospital_id}/medicines")
+    def update_hospital_medicines(
+        hospital_id: str,
+        body: MedicineStockUpdateRequest,
+        ctx: AuthContext = Depends(require_roles("hospital_admin", "super_admin")),
+        store: DataStore = Depends(get_store),
+    ) -> list[dict[str, Any]]:
+        ensure_hospital_scope(ctx, hospital_id)
+        return store.upsert_hospital_medicines(
+            hospital_id,
+            [item.model_dump() for item in body.items],
+            ctx.user,
+            ctx.token,
+        )
+
+    @app.get("/api/stock-alerts")
+    def get_stock_alerts(
+        hospital_id: Optional[str] = None,
+        ctx: AuthContext = Depends(
+            require_roles("ambulance", "doctor", "hospital_admin", "super_admin")
+        ),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        return store.get_stock_alerts(ctx.user, ctx.token, hospital_id=hospital_id)
 
     # -------------------- Bed Map (free, booked, cleaning) --------------------
     @app.get("/api/hospitals/{hospital_id}/beds")

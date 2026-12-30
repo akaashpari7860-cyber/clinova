@@ -166,6 +166,46 @@ function renderShadowMode(data) {
     .join("");
 }
 
+function renderStockAlertsBanner(data) {
+  const box = document.getElementById("stockAlertsBox");
+  const badge = document.getElementById("stockAlertsBadge");
+  if (!box || !badge) return;
+  const s = (data && data.summary) || {};
+  const alerts = (data && data.all_alerts) || [];
+  const total = s.total_alerts || 0;
+
+  if (!total) {
+    badge.textContent = "All Stock Normal";
+    badge.className = "chip ok";
+    box.innerHTML =
+      '<div class="alert alert-ok" style="margin-bottom:0">No low blood or medicine stock alerts right now.</div>';
+    return;
+  }
+
+  badge.textContent =
+    s.critical_count > 0
+      ? `${total} Alert${total > 1 ? "s" : ""} (${s.critical_count} Out of Stock)`
+      : `${total} Low Stock Alert${total > 1 ? "s" : ""}`;
+  badge.className = s.critical_count > 0 ? "chip danger" : "chip warn";
+
+  const topItems = alerts.slice(0, 4);
+  const moreCount = alerts.length - topItems.length;
+  box.innerHTML =
+    topItems
+      .map((a) => {
+        const cls = a.level === "critical" ? "alert-error" : "alert-warn";
+        const tag = a.level === "critical" ? "OUT OF STOCK" : "LOW STOCK";
+        return `
+          <div class="alert ${cls}" style="margin-bottom:8px">
+            <strong>${tag}:</strong> ${escapeHtml(a.message)}
+          </div>`;
+      })
+      .join("") +
+    (moreCount > 0
+      ? `<p class="muted" style="margin:4px 0 0">+ ${moreCount} more low-stock item${moreCount > 1 ? "s" : ""}. Click <strong>Manage Stock</strong> to view all and restock.</p>`
+      : "");
+}
+
 function renderAlerts(alerts) {
   const sec = document.getElementById("alertsSection");
   const box = document.getElementById("alertsBox");
@@ -342,16 +382,22 @@ function renderCases(cases) {
 async function loadAll() {
   showMessage("dashError", "", "");
   try {
-    const [hospitals, cases, requests, shadow, alerts] = await Promise.all([
+    const stockQs =
+      currentUser && currentUser.hospital_id
+        ? `?hospital_id=${encodeURIComponent(currentUser.hospital_id)}`
+        : "";
+    const [hospitals, cases, requests, shadow, alerts, stockAlerts] = await Promise.all([
       apiFetch("/api/hospitals"),
       apiFetch("/api/cases"),
       apiFetch("/api/requests"),
       apiFetch("/api/shadow-mode"),
       apiFetch("/api/alerts"),
+      apiFetch(`/api/stock-alerts${stockQs}`),
     ]);
     hospitalsCache = hospitals;
     requestsCache = requests;
     renderShadowMode(shadow);
+    renderStockAlertsBanner(stockAlerts);
     renderAlerts(alerts);
     renderRequests();
     renderHospitals();

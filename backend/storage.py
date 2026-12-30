@@ -28,6 +28,7 @@ from backend.mass_casualty import build_mass_accident_plan
 from backend.matching import get_compatible_blood_groups, get_needed_specialty, match_hospitals
 from backend.news2 import calculate_news2, can_raise_severity
 from backend.shadow_mode import ACTIVE_INCOMING_STATUSES, compute_shadow_mode
+from backend.stock_alerts import compute_stock_alerts
 
 REQUEST_TIMEOUT_SECONDS = 120
 
@@ -376,6 +377,21 @@ class DataStore:
 
     def create_discharge_summary(
         self, case_id: str, payload: dict[str, Any], user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def list_hospital_medicines(
+        self, hospital_id: str, user: dict[str, Any], token: str
+    ) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    def upsert_hospital_medicines(
+        self, hospital_id: str, items: list[dict[str, Any]], user: dict[str, Any], token: str
+    ) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    def get_stock_alerts(
+        self, user: dict[str, Any], token: str, hospital_id: Optional[str] = None
     ) -> dict[str, Any]:
         raise NotImplementedError
 
@@ -2125,6 +2141,83 @@ class SupabaseStore(DataStore):
         updated = self.get_case_detail(case_id, user, token)
         return {"ok": True, "case": updated["case"], "summary": saved, "release": release}
 
+    def list_hospital_medicines(
+        self, hospital_id: str, user: dict[str, Any], token: str
+    ) -> list[dict[str, Any]]:
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.get(
+                f"{self.url}/rest/v1/medicine_inventory",
+                headers=self._user_headers(token),
+                params={
+                    "hospital_id": f"eq.{hospital_id}",
+                    "order": "medicine_name.asc",
+                    "select": "*",
+                },
+            )
+            return self._handle_response(
+                resp,
+                "Medicine stock table not found yet. Run sql/11_medicine_stock.sql in Supabase SQL Editor.",
+            )
+
+    def upsert_hospital_medicines(
+        self, hospital_id: str, items: list[dict[str, Any]], user: dict[str, Any], token: str
+    ) -> list[dict[str, Any]]:
+        rows_to_save = [
+            {
+                "hospital_id": hospital_id,
+                "medicine_name": item["medicine_name"],
+                "category": item.get("category", "Emergency"),
+                "units_available": int(item["units_available"]),
+                "min_threshold": int(item.get("min_threshold", 5)),
+                "unit_label": item.get("unit_label", "units"),
+            }
+            for item in items
+        ]
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.post(
+                f"{self.url}/rest/v1/medicine_inventory",
+                headers=self._user_headers(
+                    token, prefer="resolution=merge-duplicates,return=representation"
+                ),
+                params={"on_conflict": "hospital_id,medicine_name"},
+                json=rows_to_save,
+            )
+            self._handle_response(
+                resp,
+                "Could not update medicine stock. Run sql/11_medicine_stock.sql in Supabase first.",
+            )
+        return self.list_hospital_medicines(hospital_id, user, token)
+
+    def get_stock_alerts(
+        self, user: dict[str, Any], token: str, hospital_id: Optional[str] = None
+    ) -> dict[str, Any]:
+        hospitals = self.list_hospitals(user, token)
+        blood_rows: list[dict[str, Any]] = []
+        for h in hospitals:
+            blood_rows.extend(h.get("blood_inventory") or [])
+
+        medicine_rows: list[dict[str, Any]] = []
+        medicine_table_missing = False
+        with httpx.Client(timeout=self.timeout) as client:
+            params: dict[str, str] = {"order": "medicine_name.asc", "select": "*"}
+            if hospital_id:
+                params["hospital_id"] = f"eq.{hospital_id}"
+            m_resp = client.get(
+                f"{self.url}/rest/v1/medicine_inventory",
+                headers=self._user_headers(token),
+                params=params,
+            )
+            if m_resp.status_code == 200:
+                medicine_rows = m_resp.json() or []
+            else:
+                medicine_table_missing = True
+
+        result = compute_stock_alerts(
+            hospitals, blood_rows, medicine_rows, hospital_id=hospital_id
+        )
+        result["medicine_table_missing"] = medicine_table_missing
+        return result
+
 
 # =====================================================================
 # 2. Local Demo / Test Store (Exact mirror of Chennai seed + RLS rules)
@@ -2528,10 +2621,39 @@ def _seed_demo_state() -> dict[str, Any]:
         },
     ]
 
+    medicine_inventory = [
+        # Guindy Trauma Care Center
+        {"id": str(uuid.uuid4()), "hospital_id": h1, "medicine_name": "IV Normal Saline 500ml (Demo)", "category": "Fluids", "units_available": 24, "min_threshold": 15, "unit_label": "bottles", "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h1, "medicine_name": "Sterile Trauma Gauze Packs (Demo)", "category": "Trauma", "units_available": 6, "min_threshold": 10, "unit_label": "packs", "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h1, "medicine_name": "Medical Oxygen Cylinders (Demo)", "category": "Airway", "units_available": 12, "min_threshold": 8, "unit_label": "cylinders", "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h1, "medicine_name": "Emergency Splint & Tourniquet Kits (Demo)", "category": "Trauma", "units_available": 3, "min_threshold": 5, "unit_label": "kits", "updated_at": now},
+        # Adyar Metro Emergency Hospital
+        {"id": str(uuid.uuid4()), "hospital_id": h2, "medicine_name": "IV Normal Saline 500ml (Demo)", "category": "Fluids", "units_available": 40, "min_threshold": 15, "unit_label": "bottles", "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h2, "medicine_name": "Sterile Trauma Gauze Packs (Demo)", "category": "Trauma", "units_available": 22, "min_threshold": 10, "unit_label": "packs", "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h2, "medicine_name": "Medical Oxygen Cylinders (Demo)", "category": "Airway", "units_available": 18, "min_threshold": 8, "unit_label": "cylinders", "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h2, "medicine_name": "Burn Dressing Sterile Kits (Demo)", "category": "Trauma", "units_available": 4, "min_threshold": 6, "unit_label": "kits", "updated_at": now},
+        # Anna Nagar Acute Care Hospital
+        {"id": str(uuid.uuid4()), "hospital_id": h3, "medicine_name": "IV Normal Saline 500ml (Demo)", "category": "Fluids", "units_available": 8, "min_threshold": 15, "unit_label": "bottles", "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h3, "medicine_name": "Sterile Trauma Gauze Packs (Demo)", "category": "Trauma", "units_available": 14, "min_threshold": 10, "unit_label": "packs", "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h3, "medicine_name": "Medical Oxygen Cylinders (Demo)", "category": "Airway", "units_available": 0, "min_threshold": 8, "unit_label": "cylinders", "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h3, "medicine_name": "Emergency Splint & Tourniquet Kits (Demo)", "category": "Trauma", "units_available": 7, "min_threshold": 5, "unit_label": "kits", "updated_at": now},
+        # Velachery City Trauma Institute
+        {"id": str(uuid.uuid4()), "hospital_id": h4, "medicine_name": "IV Normal Saline 500ml (Demo)", "category": "Fluids", "units_available": 19, "min_threshold": 15, "unit_label": "bottles", "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h4, "medicine_name": "Sterile Trauma Gauze Packs (Demo)", "category": "Trauma", "units_available": 2, "min_threshold": 10, "unit_label": "packs", "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h4, "medicine_name": "Medical Oxygen Cylinders (Demo)", "category": "Airway", "units_available": 6, "min_threshold": 8, "unit_label": "cylinders", "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h4, "medicine_name": "Emergency Splint & Tourniquet Kits (Demo)", "category": "Trauma", "units_available": 6, "min_threshold": 5, "unit_label": "kits", "updated_at": now},
+        # T. Nagar General & Cardiac Center
+        {"id": str(uuid.uuid4()), "hospital_id": h5, "medicine_name": "IV Normal Saline 500ml (Demo)", "category": "Fluids", "units_available": 30, "min_threshold": 15, "unit_label": "bottles", "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h5, "medicine_name": "Sterile Trauma Gauze Packs (Demo)", "category": "Trauma", "units_available": 18, "min_threshold": 10, "unit_label": "packs", "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h5, "medicine_name": "Medical Oxygen Cylinders (Demo)", "category": "Airway", "units_available": 15, "min_threshold": 8, "unit_label": "cylinders", "updated_at": now},
+        {"id": str(uuid.uuid4()), "hospital_id": h5, "medicine_name": "Cardiac Monitor Lead Packs (Demo)", "category": "Cardiac", "units_available": 3, "min_threshold": 6, "unit_label": "packs", "updated_at": now},
+    ]
+
     return {
         "hospitals": hospitals,
         "beds": beds,
         "blood_inventory": blood_inventory,
+        "medicine_inventory": medicine_inventory,
         "doctors": doctors,
         "equipment": equipment,
         "cases": cases,
@@ -4177,3 +4299,70 @@ class DemoStore(DataStore):
             "summary": copy.deepcopy(saved),
             "release": release,
         }
+
+    def list_hospital_medicines(
+        self, hospital_id: str, user: dict[str, Any], token: str
+    ) -> list[dict[str, Any]]:
+        if hospital_id not in self.state["hospitals"]:
+            raise HTTPException(404, "Hospital not found.")
+        rows = [
+            copy.deepcopy(m)
+            for m in self.state["medicine_inventory"]
+            if m["hospital_id"] == hospital_id
+        ]
+        rows.sort(key=lambda x: x["medicine_name"].lower())
+        return rows
+
+    def upsert_hospital_medicines(
+        self, hospital_id: str, items: list[dict[str, Any]], user: dict[str, Any], token: str
+    ) -> list[dict[str, Any]]:
+        if hospital_id not in self.state["hospitals"]:
+            raise HTTPException(404, "Hospital not found.")
+        now_iso = utc_now_iso()
+        with self._tx_lock:
+            for item in items:
+                name_lower = item["medicine_name"].lower()
+                existing = next(
+                    (
+                        m
+                        for m in self.state["medicine_inventory"]
+                        if m["hospital_id"] == hospital_id
+                        and m["medicine_name"].lower() == name_lower
+                    ),
+                    None,
+                )
+                if existing:
+                    existing["medicine_name"] = item["medicine_name"]
+                    existing["category"] = item.get("category", existing["category"])
+                    existing["units_available"] = int(item["units_available"])
+                    existing["min_threshold"] = int(item.get("min_threshold", existing["min_threshold"]))
+                    existing["unit_label"] = item.get("unit_label", existing["unit_label"])
+                    existing["updated_at"] = now_iso
+                else:
+                    self.state["medicine_inventory"].append(
+                        {
+                            "id": str(uuid.uuid4()),
+                            "hospital_id": hospital_id,
+                            "medicine_name": item["medicine_name"],
+                            "category": item.get("category", "Emergency"),
+                            "units_available": int(item["units_available"]),
+                            "min_threshold": int(item.get("min_threshold", 5)),
+                            "unit_label": item.get("unit_label", "units"),
+                            "updated_at": now_iso,
+                        }
+                    )
+        return self.list_hospital_medicines(hospital_id, user, token)
+
+    def get_stock_alerts(
+        self, user: dict[str, Any], token: str, hospital_id: Optional[str] = None
+    ) -> dict[str, Any]:
+        if hospital_id and hospital_id not in self.state["hospitals"]:
+            raise HTTPException(404, "Hospital not found.")
+        result = compute_stock_alerts(
+            list(self.state["hospitals"].values()),
+            self.state["blood_inventory"],
+            self.state["medicine_inventory"],
+            hospital_id=hospital_id,
+        )
+        result["medicine_table_missing"] = False
+        return result

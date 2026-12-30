@@ -22,6 +22,7 @@
         <a href="index.html" class="nav-link">Home</a>
         <a href="queue.html" class="btn btn-secondary btn-sm">Queue</a>
         <a href="beds.html" class="btn btn-secondary btn-sm">Bed Map</a>
+        <a href="stock.html" class="btn btn-secondary btn-sm">Stock Alerts</a>
         <a href="notes.html" class="btn btn-secondary btn-sm">Nurse Notes</a>
         <a href="discharge.html" id="dischargeNavLink" class="btn btn-secondary btn-sm hidden">Discharge</a>
         <a href="history.html" class="btn btn-secondary btn-sm">Patient History</a>
@@ -53,6 +54,20 @@
         <span class="chip ok" id="shadowBadge">Checking...</span>
       </div>
       <div id="shadowModeBox"><p class="muted">Checking ICU counts...</p></div>
+    </section>
+
+    <section class="card" id="stockAlertsSection">
+      <div class="hospital-header" style="margin-bottom:6px">
+        <div>
+          <h2 style="margin:0">Low Blood &amp; Medicine Stock Alerts</h2>
+          <p class="muted" style="margin:0">Flags blood groups at &le; 2 units and emergency medicines at or below their minimum threshold.</p>
+        </div>
+        <div class="nav-actions" style="gap:8px">
+          <span class="chip ok" id="stockAlertsBadge">Checking...</span>
+          <a href="stock.html" class="btn btn-secondary btn-sm">Manage Stock</a>
+        </div>
+      </div>
+      <div id="stockAlertsBox"><p class="muted">Checking blood and medicine stock...</p></div>
     </section>
 
     <section class="card hidden" id="alertsSection">

@@ -394,3 +394,35 @@ class DischargeSummaryCreateRequest(BaseModel):
         return self
 
 
+MedicineCategory = Literal["Fluids", "Trauma", "Airway", "Cardiac", "Blood Support", "Emergency"]
+
+
+class MedicineStockItemRequest(BaseModel):
+    """Single emergency medicine or supply item to update/add."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    medicine_name: str = Field(..., min_length=2, max_length=120)
+    category: MedicineCategory = "Emergency"
+    units_available: int = Field(..., ge=0, le=10000)
+    min_threshold: int = Field(default=5, ge=0, le=1000)
+    unit_label: str = Field(default="units", min_length=1, max_length=30)
+
+    @model_validator(mode="after")
+    def clean_fields(self) -> "MedicineStockItemRequest":
+        self.medicine_name = self.medicine_name.strip()
+        self.unit_label = self.unit_label.strip() or "units"
+        if len(self.medicine_name) < 2:
+            raise ValueError("Medicine/supply name must be at least 2 characters.")
+        return self
+
+
+class MedicineStockUpdateRequest(BaseModel):
+    """Batch update of one or more medicine/supply stock items for a hospital."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[MedicineStockItemRequest] = Field(..., min_length=1, max_length=50)
+
+
+
