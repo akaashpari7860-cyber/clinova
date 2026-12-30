@@ -10,6 +10,7 @@ Clinova is a student prototype for coordinating ambulances and hospitals in Chen
 - **Phase 3 (Complete):** Ambulance intake form (`/ambulance.html`) for patient info, injury, allergies, blood group, Chennai pickup location/GPS, and vitals, rejecting impossible values and recording the initial `INTAKE` event in the timeline.
 - **Phase 4 (Complete):** Deterministic Python NEWS2 severity scoring (never AI), age 16+ & pregnancy manual-assessment rule, missing-vitals no-Low rule, single-parameter 3 rule, raise-only staff override, and `TRIAGE` / `TRIAGE_OVERRIDE` timeline events.
 - **Phase 5 (Complete):** Deterministic hospital matching by code (filters out hospitals lacking specialist, ICU/trauma bed, or compatible red blood cells; ranks by OSRM travel time with straight-line `"estimate"` fallback, then capacity), clear pick reason or loud control-room warning, and full `BED` / `BLOOD` / `DOCTOR` / `ROUTING` event timeline.
+- **Phase 6 (Complete):** Hospital booking requests, Doctor Accept/Reject (own hospital only), single-transaction atomic booking of bed + compatible blood + specialist doctor (no double booking), 2-minute timeout auto-escalation to next hospital, and atomic resource release on cancel or discharge.
 
 ## Planned Order
 1. Setup, SQL + RLS, Chennai seed, Login, Capacity Dashboard, Patient Portal *(Done)*
@@ -17,7 +18,7 @@ Clinova is a student prototype for coordinating ambulances and hospitals in Chen
 3. Ambulance Intake Form *(Done)*
 4. NEWS2 Severity Score *(Done)*
 5. Hospital Choice & Event Timeline *(Done)*
-6. Request, Accept/Reject & Atomic Booking
+6. Request, Accept/Reject & Atomic Booking *(Done)*
 7. Live Re-routing & ICU Shortage ("Shadow Mode")
 8. Safe AI Handover Draft
 9. Live Map, Alerts & Mass Accident Mode
@@ -58,7 +59,8 @@ Open your Supabase project → **SQL Editor**, and run these files in order:
 1. `sql/01_schema.sql`
 2. `sql/02_rls.sql`
 3. `sql/03_seed_chennai.sql`
-4. Sign up once on `/login.html` (this creates a `patient` account), then run `sql/04_bootstrap_super_admin.sql` (with your email) to promote yourself to `super_admin`.
+4. `sql/06_atomic_booking.sql` (atomic bed/blood/doctor booking and release RPCs)
+5. Sign up once on `/login.html` (this creates a `patient` account), then run `sql/04_bootstrap_super_admin.sql` (with your email) to promote yourself to `super_admin`.
 
 ### 4. Start the website
 ```powershell

@@ -191,8 +191,13 @@ function renderSelectedCase(detail) {
     ${matchBannerHtml}
     ${matchDetailsHtml}
 
-    <div style="margin:10px 0">
+    <div class="nav-actions" style="margin:10px 0">
       <button type="button" class="btn-secondary btn-sm" id="rematchBtn" data-case-id="${escapeHtml(c.id)}">Re-check Best Hospital</button>
+      ${
+        c.status !== "cancelled" && c.status !== "discharged"
+          ? `<button type="button" class="btn-secondary btn-sm" id="cancelCaseBtn" data-case-id="${escapeHtml(c.id)}">Cancel Case (Release)</button>`
+          : ""
+      }
     </div>
 
     <div class="alert ${bannerCls}">
@@ -249,6 +254,26 @@ function renderSelectedCase(detail) {
         showMessage("pageMsg", "error", err.message);
         rematchBtn.disabled = false;
         rematchBtn.textContent = "Re-check Best Hospital";
+      }
+    });
+  }
+
+  const cancelBtn = document.getElementById("cancelCaseBtn");
+  if (cancelBtn) {
+    cancelBtn.addEventListener("click", async () => {
+      cancelBtn.disabled = true;
+      cancelBtn.textContent = "Cancelling...";
+      try {
+        await apiFetch(`/api/cases/${encodeURIComponent(cancelBtn.dataset.caseId)}/cancel`, {
+          method: "POST",
+          body: JSON.stringify({ reason: "Cancelled by ambulance staff" }),
+        });
+        await openCaseDetail(cancelBtn.dataset.caseId);
+        await loadCases();
+      } catch (err) {
+        showMessage("pageMsg", "error", err.message);
+        cancelBtn.disabled = false;
+        cancelBtn.textContent = "Cancel Case (Release)";
       }
     });
   }

@@ -25,6 +25,8 @@ from backend.schemas import (
     HospitalCreateRequest,
     LinkPatientRequest,
     LoginRequest,
+    ReleaseCaseRequest,
+    RequestDecisionRequest,
     SeverityOverrideRequest,
     SignupRequest,
     UpdateUserRoleRequest,
@@ -231,6 +233,81 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
     ) -> dict[str, Any]:
         return store.raise_case_severity(
             case_id, body.new_severity, body.reason, ctx.user, ctx.token
+        )
+
+    @app.post("/api/cases/{case_id}/cancel")
+    def cancel_case(
+        case_id: str,
+        body: ReleaseCaseRequest = ReleaseCaseRequest(),
+        ctx: AuthContext = Depends(
+            require_roles("ambulance", "doctor", "hospital_admin", "super_admin")
+        ),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        return store.release_case(case_id, "cancelled", body.reason, ctx.user, ctx.token)
+
+    @app.post("/api/cases/{case_id}/discharge")
+    def discharge_case(
+        case_id: str,
+        body: ReleaseCaseRequest = ReleaseCaseRequest(),
+        ctx: AuthContext = Depends(require_roles("doctor", "hospital_admin", "super_admin")),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        return store.release_case(case_id, "discharged", body.reason, ctx.user, ctx.token)
+
+    # -------------------- Hospital Requests & Atomic Booking --------------------
+    @app.get("/api/requests")
+    def list_requests(
+        ctx: AuthContext = Depends(
+            require_roles("ambulance", "doctor", "hospital_admin", "super_admin")
+        ),
+        store: DataStore = Depends(get_store),
+    ) -> list[dict[str, Any]]:
+        return store.list_requests(
+            ctx.user,
+            ctx.token,
+            osrm_base_url=cfg.osrm_base_url,
+            use_osrm=(cfg.app_env != "test"),
+        )
+
+    @app.post("/api/requests/check-timeouts")
+    def check_timeouts(
+        ctx: AuthContext = Depends(
+            require_roles("ambulance", "doctor", "hospital_admin", "super_admin")
+        ),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        escalated = store.process_expired_requests(
+            ctx.user,
+            ctx.token,
+            osrm_base_url=cfg.osrm_base_url,
+            use_osrm=(cfg.app_env != "test"),
+        )
+        return {"escalated_count": len(escalated), "escalated": escalated}
+
+    @app.post("/api/requests/{request_id}/accept")
+    def accept_request(
+        request_id: str,
+        body: RequestDecisionRequest = RequestDecisionRequest(),
+        ctx: AuthContext = Depends(require_roles("doctor", "hospital_admin", "super_admin")),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        return store.accept_request(request_id, body.note, ctx.user, ctx.token)
+
+    @app.post("/api/requests/{request_id}/reject")
+    def reject_request(
+        request_id: str,
+        body: RequestDecisionRequest = RequestDecisionRequest(),
+        ctx: AuthContext = Depends(require_roles("doctor", "hospital_admin", "super_admin")),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        return store.reject_request(
+            request_id,
+            body.note,
+            ctx.user,
+            ctx.token,
+            osrm_base_url=cfg.osrm_base_url,
+            use_osrm=(cfg.app_env != "test"),
         )
 
     # -------------------- Admin & Patient Linking --------------------

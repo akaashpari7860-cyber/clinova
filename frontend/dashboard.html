@@ -38,6 +38,20 @@
       <div class="stat-card"><div class="stat-label">Free Ventilators</div><div class="stat-value" id="sumVent">--</div></div>
     </section>
 
+    <section class="card" id="requestsSection">
+      <div class="hospital-header">
+        <div>
+          <h2>Hospital Requests &amp; Atomic Bookings</h2>
+          <p class="muted" id="requestsHint" style="margin:0">
+            Accepting reserves bed, compatible blood (if needed), and specialist in one transaction. Unanswered requests move to the next hospital after 2 minutes.
+          </p>
+        </div>
+        <button type="button" class="btn-secondary btn-sm" id="checkTimeoutsBtn">Check 2-min Timeouts</button>
+      </div>
+      <div id="reqActionMsg" style="margin-top:10px"></div>
+      <div id="requestsBox" style="margin-top:10px"><p class="muted">Loading requests...</p></div>
+    </section>
+
     <section class="card">
       <h2>Chennai Hospital Capacity (Fake Seed Data)</h2>
       <p class="muted" id="roleHint">Loading hospitals...</p>

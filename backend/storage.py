@@ -14,20 +14,37 @@ from __future__ import annotations
 import copy
 import hashlib
 import secrets
+import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 import httpx
 from fastapi import HTTPException
 
 from backend.config import Settings
-from backend.matching import match_hospitals
+from backend.matching import get_compatible_blood_groups, get_needed_specialty, match_hospitals
 from backend.news2 import calculate_news2, can_raise_severity
+
+REQUEST_TIMEOUT_SECONDS = 120
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 def utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return utc_now().isoformat()
+
+
+def parse_iso_dt(val: str) -> datetime:
+    s = str(val).strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    dt = datetime.fromisoformat(s)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
 
 
 def _hash_pw(password: str, salt: str) -> str:
@@ -114,6 +131,49 @@ class DataStore:
         *,
         osrm_base_url: str = "https://router.project-osrm.org",
         use_osrm: bool = True,
+        excluded_hospital_ids: Optional[set[str]] = None,
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def process_expired_requests(
+        self,
+        user: dict[str, Any],
+        token: str,
+        *,
+        osrm_base_url: str = "https://router.project-osrm.org",
+        use_osrm: bool = True,
+    ) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    def list_requests(
+        self,
+        user: dict[str, Any],
+        token: str,
+        *,
+        osrm_base_url: str = "https://router.project-osrm.org",
+        use_osrm: bool = True,
+    ) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    def accept_request(
+        self, request_id: str, note: str, user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def reject_request(
+        self,
+        request_id: str,
+        note: str,
+        user: dict[str, Any],
+        token: str,
+        *,
+        osrm_base_url: str = "https://router.project-osrm.org",
+        use_osrm: bool = True,
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def release_case(
+        self, case_id: str, new_status: str, reason: str, user: dict[str, Any], token: str
     ) -> dict[str, Any]:
         raise NotImplementedError
 
@@ -570,6 +630,16 @@ class SupabaseStore(DataStore):
                 params={"case_id": f"eq.{case_id}", "order": "created_at.desc", "select": "*"},
             )
             events = self._handle_response(e_resp, "Could not load case timeline.")
+            r_resp = client.get(
+                f"{self.url}/rest/v1/hospital_requests",
+                headers=self._user_headers(token),
+                params={"case_id": f"eq.{case_id}", "order": "created_at.desc", "select": "*"},
+            )
+            requests_rows = (
+                self._handle_response(r_resp, "Could not load hospital requests.")
+                if r_resp.status_code < 400
+                else []
+            )
             triage = calculate_news2(
                 age=case["age"],
                 is_pregnant=bool(case.get("is_pregnant")),
@@ -583,7 +653,7 @@ class SupabaseStore(DataStore):
                 if case.get("temperature_c") is not None
                 else None,
             )
-            return {"case": case, "triage": triage, "events": events}
+            return {"case": case, "triage": triage, "events": events, "requests": requests_rows}
 
     def raise_case_severity(
         self, case_id: str, new_severity: str, reason: str, user: dict[str, Any], token: str
@@ -624,6 +694,11 @@ class SupabaseStore(DataStore):
             )
         return self.get_case_detail(case_id, user, token)
 
+    def _system_failover_headers(self, token: str, prefer: Optional[str] = None) -> dict[str, str]:
+        if self.service_key and "your-supabase" not in self.service_key:
+            return self._service_headers(prefer=prefer)
+        return self._user_headers(token, prefer=prefer)
+
     def match_case_hospital(
         self,
         case_id: str,
@@ -632,41 +707,98 @@ class SupabaseStore(DataStore):
         *,
         osrm_base_url: str = "https://router.project-osrm.org",
         use_osrm: bool = True,
+        excluded_hospital_ids: Optional[set[str]] = None,
+        use_system_headers: bool = False,
     ) -> dict[str, Any]:
-        detail = self.get_case_detail(case_id, user, token)
-        case = detail["case"]
-        hospitals = self.list_hospitals(user, token)
-        result = match_hospitals(
-            case,
-            hospitals,
-            osrm_base_url=osrm_base_url,
-            use_osrm=use_osrm,
+        hdr_fn = (
+            (lambda pref=None: self._system_failover_headers(token, prefer=pref))
+            if use_system_headers
+            else (lambda pref=None: self._user_headers(token, prefer=pref))
         )
 
-        if result["matched"] and result["recommended"]:
-            best = result["recommended"]
-            patch_data = {
-                "assigned_hospital_id": best["hospital_id"],
-                "match_reason": best["match_reason"],
-                "travel_minutes": best["travel_minutes"],
-                "travel_is_estimate": best["travel_is_estimate"],
-                "status": "awaiting_hospital",
-            }
-            target_hid = best["hospital_id"]
-        else:
-            patch_data = {
-                "assigned_hospital_id": None,
-                "match_reason": result["control_room_message"],
-                "travel_minutes": None,
-                "travel_is_estimate": False,
-                "status": "manual_control_room",
-            }
-            target_hid = None
-
         with httpx.Client(timeout=self.timeout) as client:
+            c_resp = client.get(
+                f"{self.url}/rest/v1/emergency_cases",
+                headers=hdr_fn(),
+                params={"id": f"eq.{case_id}", "select": "*"},
+            )
+            c_rows = self._handle_response(c_resp, "Could not load case.")
+            if not c_rows:
+                raise HTTPException(404, "Emergency case not found or access denied.")
+            case = c_rows[0]
+
+            h_resp = client.get(
+                f"{self.url}/rest/v1/hospitals",
+                headers=hdr_fn(),
+                params={"order": "name.asc", "select": "*"},
+            )
+            hospitals = self._handle_response(h_resp, "Could not load hospitals.")
+            b_rows = self._handle_response(
+                client.get(f"{self.url}/rest/v1/blood_inventory", headers=hdr_fn(), params={"select": "*"}),
+                "Could not load blood inventory.",
+            )
+            d_rows = self._handle_response(
+                client.get(f"{self.url}/rest/v1/doctors", headers=hdr_fn(), params={"select": "*"}),
+                "Could not load doctors.",
+            )
+            for h in hospitals:
+                h["blood_inventory"] = [b for b in b_rows if b["hospital_id"] == h["id"]]
+                h["doctors"] = [d for d in d_rows if d["hospital_id"] == h["id"]]
+
+            result = match_hospitals(
+                case,
+                hospitals,
+                osrm_base_url=osrm_base_url,
+                use_osrm=use_osrm,
+                excluded_hospital_ids=excluded_hospital_ids,
+            )
+
+            # Cancel any previous still-pending requests for this case
+            client.patch(
+                f"{self.url}/rest/v1/hospital_requests",
+                headers=hdr_fn(),
+                params={"case_id": f"eq.{case_id}", "status": "eq.pending"},
+                json={"status": "cancelled"},
+            )
+
+            created_req = None
+            if result["matched"] and result["recommended"]:
+                best = result["recommended"]
+                patch_data = {
+                    "assigned_hospital_id": best["hospital_id"],
+                    "match_reason": best["match_reason"],
+                    "travel_minutes": best["travel_minutes"],
+                    "travel_is_estimate": best["travel_is_estimate"],
+                    "status": "awaiting_hospital",
+                }
+                target_hid = best["hospital_id"]
+                expires_at = (utc_now() + timedelta(seconds=REQUEST_TIMEOUT_SECONDS)).isoformat()
+                req_resp = client.post(
+                    f"{self.url}/rest/v1/hospital_requests",
+                    headers=hdr_fn("return=representation"),
+                    json={
+                        "case_id": case_id,
+                        "hospital_id": best["hospital_id"],
+                        "status": "pending",
+                        "match_reason": best["match_reason"],
+                        "expires_at": expires_at,
+                    },
+                )
+                req_rows = self._handle_response(req_resp, "Could not create hospital request.")
+                created_req = req_rows[0] if req_rows else None
+            else:
+                patch_data = {
+                    "assigned_hospital_id": None,
+                    "match_reason": result["control_room_message"],
+                    "travel_minutes": None,
+                    "travel_is_estimate": False,
+                    "status": "manual_control_room",
+                }
+                target_hid = None
+
             upd_resp = client.patch(
                 f"{self.url}/rest/v1/emergency_cases",
-                headers=self._user_headers(token, prefer="return=representation"),
+                headers=hdr_fn("return=representation"),
                 params={"id": f"eq.{case_id}"},
                 json=patch_data,
             )
@@ -683,15 +815,248 @@ class SupabaseStore(DataStore):
                 }
                 for chk in result["checks"]
             ]
-            client.post(
-                f"{self.url}/rest/v1/case_events",
-                headers=self._user_headers(token),
-                json=ev_rows,
-            )
+            if created_req and result["recommended"]:
+                ev_rows.append(
+                    {
+                        "case_id": case_id,
+                        "hospital_id": target_hid,
+                        "step_name": "REQUEST",
+                        "status": "info",
+                        "message": f"Request sent to {result['recommended']['hospital_name']} (2-minute reply window).",
+                        "actor_id": user["id"],
+                    }
+                )
+            client.post(f"{self.url}/rest/v1/case_events", headers=hdr_fn(), json=ev_rows)
 
+        if use_system_headers and user["role"] in ("doctor", "hospital_admin"):
+            return {"ok": True, "match": result, "next_request": created_req}
         updated = self.get_case_detail(case_id, user, token)
         updated["match"] = result
         return updated
+
+    def process_expired_requests(
+        self,
+        user: dict[str, Any],
+        token: str,
+        *,
+        osrm_base_url: str = "https://router.project-osrm.org",
+        use_osrm: bool = True,
+    ) -> list[dict[str, Any]]:
+        hdr = self._system_failover_headers(token)
+        now_iso = utc_now_iso()
+        escalated: list[dict[str, Any]] = []
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.get(
+                f"{self.url}/rest/v1/hospital_requests",
+                headers=hdr,
+                params={"status": "eq.pending", "expires_at": f"lte.{now_iso}", "select": "*"},
+            )
+            if resp.status_code >= 400:
+                return []
+            expired = resp.json() or []
+            for req in expired:
+                client.patch(
+                    f"{self.url}/rest/v1/hospital_requests",
+                    headers=hdr,
+                    params={"id": f"eq.{req['id']}", "status": "eq.pending"},
+                    json={"status": "timed_out", "decision_note": "No reply within 2 minutes"},
+                )
+                client.post(
+                    f"{self.url}/rest/v1/case_events",
+                    headers=hdr,
+                    json={
+                        "case_id": req["case_id"],
+                        "hospital_id": req["hospital_id"],
+                        "step_name": "TIMEOUT",
+                        "status": "warn",
+                        "message": "No hospital reply within 2 minutes — asking next qualifying hospital.",
+                        "actor_id": user["id"],
+                    },
+                )
+                all_r = client.get(
+                    f"{self.url}/rest/v1/hospital_requests",
+                    headers=hdr,
+                    params={"case_id": f"eq.{req['case_id']}", "select": "hospital_id,status"},
+                ).json() or []
+                tried = {
+                    r["hospital_id"]
+                    for r in all_r
+                    if r.get("status") in ("rejected", "timed_out", "rerouted")
+                }
+                tried.add(req["hospital_id"])
+                res = self.match_case_hospital(
+                    req["case_id"],
+                    user,
+                    token,
+                    osrm_base_url=osrm_base_url,
+                    use_osrm=use_osrm,
+                    excluded_hospital_ids=tried,
+                    use_system_headers=True,
+                )
+                escalated.append({"timed_out_request_id": req["id"], "case_id": req["case_id"], "result": res})
+        return escalated
+
+    def list_requests(
+        self,
+        user: dict[str, Any],
+        token: str,
+        *,
+        osrm_base_url: str = "https://router.project-osrm.org",
+        use_osrm: bool = True,
+    ) -> list[dict[str, Any]]:
+        self.process_expired_requests(user, token, osrm_base_url=osrm_base_url, use_osrm=use_osrm)
+        with httpx.Client(timeout=self.timeout) as client:
+            r_resp = client.get(
+                f"{self.url}/rest/v1/hospital_requests",
+                headers=self._user_headers(token),
+                params={"order": "created_at.desc", "select": "*"},
+            )
+            reqs = self._handle_response(r_resp, "Could not load hospital requests.")
+            c_rows = self._handle_response(
+                client.get(f"{self.url}/rest/v1/emergency_cases", headers=self._user_headers(token), params={"select": "id,case_code,patient_name,age,injury_type,final_severity,blood_group,needs_blood,status"}),
+                "Could not load cases.",
+            )
+            h_rows = self._handle_response(
+                client.get(f"{self.url}/rest/v1/hospitals", headers=self._user_headers(token), params={"select": "id,name,area"}),
+                "Could not load hospitals.",
+            )
+        c_map = {c["id"]: c for c in c_rows}
+        h_map = {h["id"]: h for h in h_rows}
+        for r in reqs:
+            c = c_map.get(r["case_id"], {})
+            h = h_map.get(r["hospital_id"], {})
+            r["case_code"] = c.get("case_code", "")
+            r["patient_name"] = c.get("patient_name", "")
+            r["age"] = c.get("age")
+            r["injury_type"] = c.get("injury_type", "")
+            r["final_severity"] = c.get("final_severity", "")
+            r["blood_group"] = c.get("blood_group", "")
+            r["needs_blood"] = c.get("needs_blood", False)
+            r["case_status"] = c.get("status", "")
+            r["hospital_name"] = h.get("name", "")
+        return reqs
+
+    def accept_request(
+        self, request_id: str, note: str, user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.post(
+                f"{self.url}/rest/v1/rpc/accept_hospital_request_atomic",
+                headers=self._user_headers(token),
+                json={"p_request_id": request_id, "p_decision_note": note},
+            )
+            if resp.status_code >= 400:
+                msg = "Could not accept request."
+                try:
+                    msg = resp.json().get("message") or resp.json().get("detail") or msg
+                except Exception:
+                    pass
+                low = msg.lower()
+                if "only accept requests sent to your own hospital" in low or "only doctor" in low:
+                    raise HTTPException(403, msg)
+                if "not found" in low:
+                    raise HTTPException(404, msg)
+                raise HTTPException(409, msg)
+            return resp.json()
+
+    def reject_request(
+        self,
+        request_id: str,
+        note: str,
+        user: dict[str, Any],
+        token: str,
+        *,
+        osrm_base_url: str = "https://router.project-osrm.org",
+        use_osrm: bool = True,
+    ) -> dict[str, Any]:
+        with httpx.Client(timeout=self.timeout) as client:
+            r_resp = client.get(
+                f"{self.url}/rest/v1/hospital_requests",
+                headers=self._user_headers(token),
+                params={"id": f"eq.{request_id}", "select": "*"},
+            )
+            rows = self._handle_response(r_resp, "Could not load request.")
+            if not rows:
+                raise HTTPException(404, "Hospital request not found or access denied.")
+            req = rows[0]
+            if user["role"] in ("doctor", "hospital_admin") and req["hospital_id"] != user.get("hospital_id"):
+                raise HTTPException(403, "You can only reject requests sent to your own hospital.")
+            if req["status"] != "pending":
+                raise HTTPException(409, f"Request is already {req['status']}.")
+
+            upd = client.patch(
+                f"{self.url}/rest/v1/hospital_requests",
+                headers=self._user_headers(token, prefer="return=representation"),
+                params={"id": f"eq.{request_id}", "status": "eq.pending"},
+                json={"status": "rejected", "decision_note": note, "decided_by": user["id"]},
+            )
+            upd_rows = self._handle_response(upd, "Could not reject request.")
+            if not upd_rows:
+                raise HTTPException(409, "Request was already handled.")
+
+            client.post(
+                f"{self.url}/rest/v1/case_events",
+                headers=self._user_headers(token),
+                json={
+                    "case_id": req["case_id"],
+                    "hospital_id": req["hospital_id"],
+                    "step_name": "DOCTOR_DECISION",
+                    "status": "warn",
+                    "message": (
+                        f"Request rejected by {user.get('full_name') or user['email']}"
+                        + (f": {note}" if note else "")
+                        + ". Asking next qualifying hospital."
+                    ),
+                    "actor_id": user["id"],
+                },
+            )
+
+            hdr = self._system_failover_headers(token)
+            all_r = client.get(
+                f"{self.url}/rest/v1/hospital_requests",
+                headers=hdr,
+                params={"case_id": f"eq.{req['case_id']}", "select": "hospital_id,status"},
+            ).json() or []
+            tried = {
+                r["hospital_id"]
+                for r in all_r
+                if r.get("status") in ("rejected", "timed_out", "rerouted")
+            }
+            tried.add(req["hospital_id"])
+
+        failover = self.match_case_hospital(
+            req["case_id"],
+            user,
+            token,
+            osrm_base_url=osrm_base_url,
+            use_osrm=use_osrm,
+            excluded_hospital_ids=tried,
+            use_system_headers=True,
+        )
+        return {"ok": True, "rejected_request_id": request_id, "failover": failover}
+
+    def release_case(
+        self, case_id: str, new_status: str, reason: str, user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.post(
+                f"{self.url}/rest/v1/rpc/release_case_resources_atomic",
+                headers=self._user_headers(token),
+                json={"p_case_id": case_id, "p_new_case_status": new_status, "p_reason": reason},
+            )
+            if resp.status_code >= 400:
+                msg = "Could not release case resources."
+                try:
+                    msg = resp.json().get("message") or resp.json().get("detail") or msg
+                except Exception:
+                    pass
+                low = msg.lower()
+                if "access denied" in low or "own hospital" in low or "only doctor" in low:
+                    raise HTTPException(403, msg)
+                if "not found" in low:
+                    raise HTTPException(404, msg)
+                raise HTTPException(400, msg)
+            return resp.json()
 
     def link_patient_to_case(
         self, patient_email: str, case_id: str, user: dict[str, Any], token: str
@@ -1071,6 +1436,7 @@ def _seed_demo_state() -> dict[str, Any]:
         "doctors": doctors,
         "equipment": equipment,
         "cases": cases,
+        "requests": {},
         "events": events,
         "users": users,
         "tokens": {},
@@ -1083,6 +1449,7 @@ class DemoStore(DataStore):
     mode = "demo"
 
     def __init__(self) -> None:
+        self._tx_lock = threading.Lock()
         self.reset()
 
     def reset(self) -> None:
@@ -1413,6 +1780,12 @@ class DemoStore(DataStore):
             raise HTTPException(404, "Emergency case not found or access denied.")
         events = [copy.deepcopy(e) for e in self.state["events"] if e["case_id"] == case_id]
         events.sort(key=lambda x: x["created_at"], reverse=True)
+        reqs = [
+            copy.deepcopy(r)
+            for r in self.state["requests"].values()
+            if r["case_id"] == case_id
+        ]
+        reqs.sort(key=lambda x: x["created_at"], reverse=True)
         triage = calculate_news2(
             age=case["age"],
             is_pregnant=bool(case.get("is_pregnant")),
@@ -1426,7 +1799,7 @@ class DemoStore(DataStore):
             if case.get("temperature_c") is not None
             else None,
         )
-        return {"case": case, "triage": triage, "events": events}
+        return {"case": case, "triage": triage, "events": events, "requests": reqs}
 
     def raise_case_severity(
         self, case_id: str, new_severity: str, reason: str, user: dict[str, Any], token: str
@@ -1459,26 +1832,37 @@ class DemoStore(DataStore):
         )
         return self.get_case_detail(case_id, user, token)
 
-    def match_case_hospital(
+    def _match_case_internal(
         self,
         case_id: str,
         user: dict[str, Any],
-        token: str,
         *,
         osrm_base_url: str = "https://router.project-osrm.org",
         use_osrm: bool = True,
-    ) -> dict[str, Any]:
-        detail = self.get_case_detail(case_id, user, token)
-        case = self.state["cases"][detail["case"]["id"]]
-        hospitals = self.list_hospitals(user, token)
+        excluded_hospital_ids: Optional[set[str]] = None,
+    ) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
+        case = self.state["cases"].get(case_id)
+        if not case:
+            raise HTTPException(404, "Emergency case not found.")
+        hospitals = self.list_hospitals({"role": "super_admin"}, "")
         result = match_hospitals(
             case,
             hospitals,
             osrm_base_url=osrm_base_url,
             use_osrm=use_osrm,
+            excluded_hospital_ids=excluded_hospital_ids,
         )
 
-        now = utc_now_iso()
+        now = utc_now()
+        now_iso = now.isoformat()
+
+        # Cancel any prior still-pending requests for this case
+        for r in self.state["requests"].values():
+            if r["case_id"] == case_id and r["status"] == "pending":
+                r["status"] = "cancelled"
+                r["updated_at"] = now_iso
+
+        created_req: Optional[dict[str, Any]] = None
         if result["matched"] and result["recommended"]:
             best = result["recommended"]
             case["assigned_hospital_id"] = best["hospital_id"]
@@ -1487,6 +1871,24 @@ class DemoStore(DataStore):
             case["travel_is_estimate"] = best["travel_is_estimate"]
             case["status"] = "awaiting_hospital"
             target_hid = best["hospital_id"]
+            req_id = str(uuid.uuid4())
+            created_req = {
+                "id": req_id,
+                "case_id": case_id,
+                "hospital_id": best["hospital_id"],
+                "status": "pending",
+                "bed_type_reserved": None,
+                "blood_group_reserved": None,
+                "blood_units_reserved": 0,
+                "doctor_id_reserved": None,
+                "match_reason": best["match_reason"],
+                "decision_note": "",
+                "decided_by": None,
+                "expires_at": (now + timedelta(seconds=REQUEST_TIMEOUT_SECONDS)).isoformat(),
+                "created_at": now_iso,
+                "updated_at": now_iso,
+            }
+            self.state["requests"][req_id] = created_req
         else:
             case["assigned_hospital_id"] = None
             case["match_reason"] = result["control_room_message"]
@@ -1495,7 +1897,7 @@ class DemoStore(DataStore):
             case["status"] = "manual_control_room"
             target_hid = None
 
-        case["updated_at"] = now
+        case["updated_at"] = now_iso
         for chk in result["checks"]:
             self.state["events"].append(
                 {
@@ -1509,10 +1911,414 @@ class DemoStore(DataStore):
                     "created_at": utc_now_iso(),
                 }
             )
+        if created_req and result["recommended"]:
+            self.state["events"].append(
+                {
+                    "id": str(uuid.uuid4()),
+                    "case_id": case_id,
+                    "hospital_id": target_hid,
+                    "step_name": "REQUEST",
+                    "status": "info",
+                    "message": f"Request sent to {result['recommended']['hospital_name']} (2-minute reply window).",
+                    "actor_id": user["id"],
+                    "created_at": utc_now_iso(),
+                }
+            )
+        return result, copy.deepcopy(created_req)
 
+    def match_case_hospital(
+        self,
+        case_id: str,
+        user: dict[str, Any],
+        token: str,
+        *,
+        osrm_base_url: str = "https://router.project-osrm.org",
+        use_osrm: bool = True,
+        excluded_hospital_ids: Optional[set[str]] = None,
+    ) -> dict[str, Any]:
+        # Verify caller can view this case
+        self.get_case_detail(case_id, user, token)
+        with self._tx_lock:
+            result, _ = self._match_case_internal(
+                case_id,
+                user,
+                osrm_base_url=osrm_base_url,
+                use_osrm=use_osrm,
+                excluded_hospital_ids=excluded_hospital_ids,
+            )
         updated = self.get_case_detail(case_id, user, token)
         updated["match"] = result
         return updated
+
+    def process_expired_requests(
+        self,
+        user: dict[str, Any],
+        token: str,
+        *,
+        osrm_base_url: str = "https://router.project-osrm.org",
+        use_osrm: bool = True,
+    ) -> list[dict[str, Any]]:
+        now = utc_now()
+        escalated: list[dict[str, Any]] = []
+        with self._tx_lock:
+            expired = [
+                r
+                for r in self.state["requests"].values()
+                if r["status"] == "pending" and parse_iso_dt(r["expires_at"]) <= now
+            ]
+            for req in expired:
+                req["status"] = "timed_out"
+                req["decision_note"] = "No reply within 2 minutes"
+                req["updated_at"] = utc_now_iso()
+                hosp_name = self.state["hospitals"].get(req["hospital_id"], {}).get("name", "Hospital")
+                self.state["events"].append(
+                    {
+                        "id": str(uuid.uuid4()),
+                        "case_id": req["case_id"],
+                        "hospital_id": req["hospital_id"],
+                        "step_name": "TIMEOUT",
+                        "status": "warn",
+                        "message": f"No reply from {hosp_name} within 2 minutes — asking next qualifying hospital.",
+                        "actor_id": user["id"],
+                        "created_at": utc_now_iso(),
+                    }
+                )
+                tried = {
+                    r["hospital_id"]
+                    for r in self.state["requests"].values()
+                    if r["case_id"] == req["case_id"]
+                    and r["status"] in ("rejected", "timed_out", "rerouted")
+                }
+                tried.add(req["hospital_id"])
+                res, next_req = self._match_case_internal(
+                    req["case_id"],
+                    user,
+                    osrm_base_url=osrm_base_url,
+                    use_osrm=use_osrm,
+                    excluded_hospital_ids=tried,
+                )
+                escalated.append(
+                    {
+                        "timed_out_request_id": req["id"],
+                        "case_id": req["case_id"],
+                        "matched_next": res["matched"],
+                        "next_request": next_req,
+                    }
+                )
+        return escalated
+
+    def list_requests(
+        self,
+        user: dict[str, Any],
+        token: str,
+        *,
+        osrm_base_url: str = "https://router.project-osrm.org",
+        use_osrm: bool = True,
+    ) -> list[dict[str, Any]]:
+        self.process_expired_requests(user, token, osrm_base_url=osrm_base_url, use_osrm=use_osrm)
+        role = user["role"]
+        reqs = list(self.state["requests"].values())
+        if role in ("doctor", "hospital_admin"):
+            reqs = [r for r in reqs if r["hospital_id"] == user.get("hospital_id")]
+        elif role not in ("ambulance", "super_admin"):
+            raise HTTPException(403, "Access denied.")
+
+        enriched = []
+        for r in sorted(reqs, key=lambda x: x["created_at"], reverse=True):
+            item = copy.deepcopy(r)
+            c = self.state["cases"].get(r["case_id"], {})
+            h = self.state["hospitals"].get(r["hospital_id"], {})
+            item["case_code"] = c.get("case_code", "")
+            item["patient_name"] = c.get("patient_name", "")
+            item["age"] = c.get("age")
+            item["injury_type"] = c.get("injury_type", "")
+            item["final_severity"] = c.get("final_severity", "")
+            item["blood_group"] = c.get("blood_group", "")
+            item["needs_blood"] = c.get("needs_blood", False)
+            item["case_status"] = c.get("status", "")
+            item["hospital_name"] = h.get("name", "")
+            enriched.append(item)
+        return enriched
+
+    def accept_request(
+        self, request_id: str, note: str, user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        with self._tx_lock:
+            req = self.state["requests"].get(request_id)
+            if not req:
+                raise HTTPException(404, "Hospital request not found.")
+            if user["role"] in ("doctor", "hospital_admin") and req["hospital_id"] != user.get("hospital_id"):
+                raise HTTPException(403, "You can only accept requests sent to your own hospital.")
+            if req["status"] != "pending":
+                raise HTTPException(409, f"Request is no longer pending (status: {req['status']}).")
+            if parse_iso_dt(req["expires_at"]) <= utc_now():
+                raise HTTPException(409, "Request has expired (2-minute reply window passed).")
+
+            case = self.state["cases"].get(req["case_id"])
+            if not case:
+                raise HTTPException(404, "Emergency case not found.")
+            if case["status"] in ("cancelled", "discharged"):
+                raise HTTPException(409, f"Case is already {case['status']}.")
+
+            hosp = self.state["hospitals"].get(req["hospital_id"])
+            if not hosp:
+                raise HTTPException(404, "Hospital not found.")
+
+            # Validate ALL 3 resources BEFORE mutating ANY of them (all-or-nothing transaction)
+            bed_type = "icu" if case["final_severity"] == "high" else "trauma"
+            bed_field = "icu_beds_available" if bed_type == "icu" else "trauma_beds_available"
+            if int(hosp[bed_field]) < 1:
+                raise HTTPException(409, f"No free {bed_type.upper()} bed available at {hosp['name']}.")
+
+            specialty = get_needed_specialty(case["injury_type"])
+            avail_docs = sorted(
+                [
+                    d
+                    for d in self.state["doctors"]
+                    if d["hospital_id"] == hosp["id"]
+                    and d["specialty"] == specialty
+                    and d["is_available"]
+                ],
+                key=lambda x: x["full_name"],
+            )
+            if not avail_docs:
+                raise HTTPException(409, f"No available {specialty} at {hosp['name']}.")
+            chosen_doc = avail_docs[0]
+
+            chosen_blood_row = None
+            if case.get("needs_blood"):
+                compat = get_compatible_blood_groups(case.get("blood_group") or "Unknown")
+                for bg in compat:
+                    row = next(
+                        (
+                            b
+                            for b in self.state["blood_inventory"]
+                            if b["hospital_id"] == hosp["id"]
+                            and b["blood_group"] == bg
+                            and int(b["units_available"]) >= 1
+                        ),
+                        None,
+                    )
+                    if row is not None:
+                        chosen_blood_row = row
+                        break
+                if chosen_blood_row is None:
+                    raise HTTPException(
+                        409,
+                        f"No compatible blood unit available for {case.get('blood_group')} at {hosp['name']}.",
+                    )
+
+            # Commit ALL 3 reservations atomically inside lock
+            now_iso = utc_now_iso()
+            hosp[bed_field] = int(hosp[bed_field]) - 1
+            hosp["updated_at"] = now_iso
+
+            chosen_doc["is_available"] = False
+            chosen_doc["updated_at"] = now_iso
+
+            blood_reserved = None
+            blood_units = 0
+            if chosen_blood_row is not None:
+                chosen_blood_row["units_available"] = int(chosen_blood_row["units_available"]) - 1
+                chosen_blood_row["updated_at"] = now_iso
+                blood_reserved = chosen_blood_row["blood_group"]
+                blood_units = 1
+
+            req["status"] = "accepted"
+            req["bed_type_reserved"] = bed_type
+            req["blood_group_reserved"] = blood_reserved
+            req["blood_units_reserved"] = blood_units
+            req["doctor_id_reserved"] = chosen_doc["id"]
+            req["decision_note"] = note
+            req["decided_by"] = user["id"]
+            req["updated_at"] = now_iso
+
+            case["status"] = "accepted"
+            case["assigned_hospital_id"] = hosp["id"]
+            case["updated_at"] = now_iso
+
+            blood_msg = f", and 1 unit of {blood_reserved} blood" if blood_units > 0 else ""
+            self.state["events"].append(
+                {
+                    "id": str(uuid.uuid4()),
+                    "case_id": case["id"],
+                    "hospital_id": hosp["id"],
+                    "step_name": "BOOKING",
+                    "status": "ok",
+                    "message": (
+                        f"Accepted by {hosp['name']} — atomically reserved 1 {bed_type.upper()} bed, "
+                        f"{chosen_doc['full_name']} ({chosen_doc['specialty']}){blood_msg}."
+                    ),
+                    "actor_id": user["id"],
+                    "created_at": now_iso,
+                }
+            )
+            return {
+                "ok": True,
+                "request_id": req["id"],
+                "case_id": case["id"],
+                "hospital_id": hosp["id"],
+                "bed_type_reserved": bed_type,
+                "blood_group_reserved": blood_reserved,
+                "blood_units_reserved": blood_units,
+                "doctor_id_reserved": chosen_doc["id"],
+                "doctor_name": chosen_doc["full_name"],
+            }
+
+    def reject_request(
+        self,
+        request_id: str,
+        note: str,
+        user: dict[str, Any],
+        token: str,
+        *,
+        osrm_base_url: str = "https://router.project-osrm.org",
+        use_osrm: bool = True,
+    ) -> dict[str, Any]:
+        with self._tx_lock:
+            req = self.state["requests"].get(request_id)
+            if not req:
+                raise HTTPException(404, "Hospital request not found.")
+            if user["role"] in ("doctor", "hospital_admin") and req["hospital_id"] != user.get("hospital_id"):
+                raise HTTPException(403, "You can only reject requests sent to your own hospital.")
+            if req["status"] != "pending":
+                raise HTTPException(409, f"Request is already {req['status']}.")
+
+            now_iso = utc_now_iso()
+            req["status"] = "rejected"
+            req["decision_note"] = note
+            req["decided_by"] = user["id"]
+            req["updated_at"] = now_iso
+
+            hosp_name = self.state["hospitals"].get(req["hospital_id"], {}).get("name", "Hospital")
+            self.state["events"].append(
+                {
+                    "id": str(uuid.uuid4()),
+                    "case_id": req["case_id"],
+                    "hospital_id": req["hospital_id"],
+                    "step_name": "DOCTOR_DECISION",
+                    "status": "warn",
+                    "message": (
+                        f"Rejected by {hosp_name}"
+                        + (f": {note}" if note else "")
+                        + ". Asking next qualifying hospital."
+                    ),
+                    "actor_id": user["id"],
+                    "created_at": now_iso,
+                }
+            )
+
+            tried = {
+                r["hospital_id"]
+                for r in self.state["requests"].values()
+                if r["case_id"] == req["case_id"]
+                and r["status"] in ("rejected", "timed_out", "rerouted")
+            }
+            tried.add(req["hospital_id"])
+            res, next_req = self._match_case_internal(
+                req["case_id"],
+                user,
+                osrm_base_url=osrm_base_url,
+                use_osrm=use_osrm,
+                excluded_hospital_ids=tried,
+            )
+            return {
+                "ok": True,
+                "rejected_request_id": request_id,
+                "failover": {"match": res, "next_request": next_req},
+            }
+
+    def release_case(
+        self, case_id: str, new_status: str, reason: str, user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        if new_status not in ("cancelled", "discharged"):
+            raise HTTPException(400, "Release status must be cancelled or discharged.")
+        if new_status == "discharged" and user["role"] == "ambulance":
+            raise HTTPException(403, "Only doctor, hospital_admin, or super_admin can discharge a patient.")
+
+        with self._tx_lock:
+            case = self.state["cases"].get(case_id)
+            if not case:
+                raise HTTPException(404, "Emergency case not found.")
+            if user["role"] in ("doctor", "hospital_admin") and case.get("assigned_hospital_id") != user.get("hospital_id"):
+                raise HTTPException(403, "You can only release resources for cases at your own hospital.")
+
+            now_iso = utc_now_iso()
+            released_count = 0
+            for req in self.state["requests"].values():
+                if req["case_id"] != case_id:
+                    continue
+                if req["status"] == "accepted":
+                    hosp = self.state["hospitals"].get(req["hospital_id"])
+                    if hosp:
+                        if req["bed_type_reserved"] == "icu":
+                            hosp["icu_beds_available"] = min(
+                                int(hosp["icu_beds_total"]), int(hosp["icu_beds_available"]) + 1
+                            )
+                        elif req["bed_type_reserved"] == "trauma":
+                            hosp["trauma_beds_available"] = min(
+                                int(hosp["trauma_beds_total"]), int(hosp["trauma_beds_available"]) + 1
+                            )
+                        hosp["updated_at"] = now_iso
+
+                    if req["doctor_id_reserved"]:
+                        doc = next(
+                            (d for d in self.state["doctors"] if d["id"] == req["doctor_id_reserved"]),
+                            None,
+                        )
+                        if doc:
+                            doc["is_available"] = True
+                            doc["updated_at"] = now_iso
+
+                    if int(req.get("blood_units_reserved") or 0) > 0 and req.get("blood_group_reserved"):
+                        b_row = next(
+                            (
+                                b
+                                for b in self.state["blood_inventory"]
+                                if b["hospital_id"] == req["hospital_id"]
+                                and b["blood_group"] == req["blood_group_reserved"]
+                            ),
+                            None,
+                        )
+                        if b_row:
+                            b_row["units_available"] = int(b_row["units_available"]) + int(
+                                req["blood_units_reserved"]
+                            )
+                            b_row["updated_at"] = now_iso
+
+                    req["status"] = "cancelled" if new_status == "cancelled" else "released"
+                    if reason:
+                        req["decision_note"] = reason
+                    req["updated_at"] = now_iso
+                    released_count += 1
+                elif req["status"] == "pending":
+                    req["status"] = "cancelled"
+                    req["updated_at"] = now_iso
+
+            case["status"] = new_status
+            case["updated_at"] = now_iso
+            self.state["events"].append(
+                {
+                    "id": str(uuid.uuid4()),
+                    "case_id": case_id,
+                    "hospital_id": case.get("assigned_hospital_id"),
+                    "step_name": "RELEASE",
+                    "status": "info",
+                    "message": (
+                        f"Case marked {new_status.upper()}"
+                        + (f" ({reason})" if reason else "")
+                        + f". Released {released_count} active hospital reservation(s)."
+                    ),
+                    "actor_id": user["id"],
+                    "created_at": now_iso,
+                }
+            )
+            return {
+                "ok": True,
+                "case_id": case_id,
+                "new_status": new_status,
+                "released_reservations": released_count,
+            }
 
     def link_patient_to_case(
         self, patient_email: str, case_id: str, user: dict[str, Any], token: str

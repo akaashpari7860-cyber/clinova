@@ -284,3 +284,20 @@ class SeverityOverrideRequest(BaseModel):
             raise ValueError("Please enter a short clinical reason (at least 3 characters).")
         return self
 
+
+class RequestDecisionRequest(BaseModel):
+    """Optional note when a doctor accepts or rejects a hospital request."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    note: str = Field(default="", max_length=240)
+
+
+class ReleaseCaseRequest(BaseModel):
+    """Optional reason when cancelling or discharging a case."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(default="", max_length=240)
+
+

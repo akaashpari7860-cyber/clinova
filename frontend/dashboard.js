@@ -2,7 +2,120 @@
 
 let currentUser = null;
 let hospitalsCache = [];
+let requestsCache = [];
 let editingHospitalId = null;
+
+function formatCountdown(expiresAtIso) {
+  if (!expiresAtIso) return "";
+  const diffSec = Math.floor((new Date(expiresAtIso).getTime() - Date.now()) / 1000);
+  if (diffSec <= 0) return "Expired — switching hospital";
+  const m = Math.floor(diffSec / 60);
+  const s = diffSec % 60;
+  return `${m}m ${String(s).padStart(2, "0")}s left`;
+}
+
+function canDecideRequest(req) {
+  if (!currentUser) return false;
+  if (currentUser.role === "super_admin") return true;
+  if (
+    (currentUser.role === "doctor" || currentUser.role === "hospital_admin") &&
+    currentUser.hospital_id === req.hospital_id
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function renderRequests() {
+  const box = document.getElementById("requestsBox");
+  if (!box) return;
+  if (!requestsCache.length) {
+    box.innerHTML = '<div class="alert alert-info">No hospital booking requests right now.</div>';
+    return;
+  }
+
+  box.innerHTML = `
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Case / Patient</th>
+            <th>Hospital</th>
+            <th>Priority &amp; Injury</th>
+            <th>Status / Timer</th>
+            <th>Reserved / Details</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${requestsCache
+            .map((r) => {
+              const sevCls =
+                r.final_severity === "high" ? "danger" : r.final_severity === "medium" ? "warn" : "ok";
+              const stCls =
+                r.status === "accepted"
+                  ? "ok"
+                  : r.status === "pending"
+                  ? "info"
+                  : r.status === "rejected" || r.status === "timed_out"
+                  ? "warn"
+                  : "";
+              const timerHtml =
+                r.status === "pending"
+                  ? `<div class="muted">${escapeHtml(formatCountdown(r.expires_at))}</div>`
+                  : "";
+              const resParts = [];
+              if (r.bed_type_reserved) resParts.push(`${r.bed_type_reserved.toUpperCase()} bed`);
+              if (r.blood_units_reserved > 0 && r.blood_group_reserved) {
+                resParts.push(`${r.blood_group_reserved} blood (${r.blood_units_reserved}u)`);
+              }
+              if (r.doctor_id_reserved) resParts.push("Specialist locked");
+              const detailsTxt = resParts.length
+                ? `Reserved: ${resParts.join(", ")}`
+                : r.match_reason || r.decision_note || "—";
+
+              let actionsHtml = '<span class="muted">—</span>';
+              if (r.status === "pending" && canDecideRequest(r)) {
+                actionsHtml = `
+                  <div class="nav-actions" style="gap:6px">
+                    <button type="button" class="btn-sm" data-req-accept="${escapeHtml(r.id)}">Accept &amp; Reserve</button>
+                    <button type="button" class="btn-secondary btn-sm" data-req-reject="${escapeHtml(r.id)}">Reject</button>
+                  </div>`;
+              } else if (r.status === "accepted" && canDecideRequest(r)) {
+                actionsHtml = `
+                  <div class="nav-actions" style="gap:6px">
+                    <button type="button" class="btn-secondary btn-sm" data-case-discharge="${escapeHtml(r.case_id)}">Discharge</button>
+                    <button type="button" class="btn-secondary btn-sm" data-case-cancel="${escapeHtml(r.case_id)}">Cancel</button>
+                  </div>`;
+              } else if (
+                (r.status === "pending" || r.status === "accepted") &&
+                currentUser &&
+                currentUser.role === "ambulance"
+              ) {
+                actionsHtml = `<button type="button" class="btn-secondary btn-sm" data-case-cancel="${escapeHtml(r.case_id)}">Cancel</button>`;
+              }
+
+              return `
+                <tr>
+                  <td>
+                    <strong>${escapeHtml(r.case_code || r.case_id.slice(0, 8))}</strong>
+                    <div class="muted">${escapeHtml(r.patient_name || "Patient")}</div>
+                  </td>
+                  <td>${escapeHtml(r.hospital_name || r.hospital_id)}</td>
+                  <td>
+                    <span class="chip ${sevCls}">${escapeHtml((r.final_severity || "").toUpperCase())}</span>
+                    <div class="muted">${escapeHtml(r.injury_type || "")}${r.needs_blood ? ` · Blood ${escapeHtml(r.blood_group)}` : ""}</div>
+                  </td>
+                  <td><span class="chip ${stCls}">${escapeHtml(r.status)}</span>${timerHtml}</td>
+                  <td class="muted">${escapeHtml(detailsTxt)}</td>
+                  <td>${actionsHtml}</td>
+                </tr>`;
+            })
+            .join("")}
+        </tbody>
+      </table>
+    </div>`;
+}
 
 function meterHtml(label, avail, total) {
   const a = Number(avail) || 0;
@@ -170,11 +283,14 @@ function renderCases(cases) {
 async function loadAll() {
   showMessage("dashError", "", "");
   try {
-    const [hospitals, cases] = await Promise.all([
+    const [hospitals, cases, requests] = await Promise.all([
       apiFetch("/api/hospitals"),
       apiFetch("/api/cases"),
+      apiFetch("/api/requests"),
     ]);
     hospitalsCache = hospitals;
+    requestsCache = requests;
+    renderRequests();
     renderHospitals();
     renderCases(cases);
   } catch (err) {
@@ -350,6 +466,103 @@ document.getElementById("equipForm").addEventListener("submit", async (e) => {
   }
 });
 
+document.getElementById("requestsBox").addEventListener("click", async (e) => {
+  const accBtn = e.target.closest("[data-req-accept]");
+  const rejBtn = e.target.closest("[data-req-reject]");
+  const disBtn = e.target.closest("[data-case-discharge]");
+  const canBtn = e.target.closest("[data-case-cancel]");
+
+  if (accBtn) {
+    accBtn.disabled = true;
+    showMessage("reqActionMsg", "info", "Reserving bed, blood, and specialist in one transaction...");
+    try {
+      const res = await apiFetch(`/api/requests/${encodeURIComponent(accBtn.dataset.reqAccept)}/accept`, {
+        method: "POST",
+        body: JSON.stringify({ note: "Accepted on dashboard" }),
+      });
+      const bloodPart = res.blood_units_reserved > 0 ? `, ${res.blood_group_reserved} blood` : "";
+      showMessage(
+        "reqActionMsg",
+        "ok",
+        `Accepted! Atomically reserved ${(res.bed_type_reserved || "").toUpperCase()} bed, ${res.doctor_name}${bloodPart}.`
+      );
+      await loadAll();
+    } catch (err) {
+      showMessage("reqActionMsg", "error", err.message);
+      await loadAll();
+    }
+    return;
+  }
+
+  if (rejBtn) {
+    const reason = window.prompt("Short reason for rejecting this request (optional):", "Ward busy") || "";
+    rejBtn.disabled = true;
+    showMessage("reqActionMsg", "info", "Rejecting request and contacting next hospital...");
+    try {
+      await apiFetch(`/api/requests/${encodeURIComponent(rejBtn.dataset.reqReject)}/reject`, {
+        method: "POST",
+        body: JSON.stringify({ note: reason.trim() }),
+      });
+      showMessage("reqActionMsg", "warn", "Request rejected. Next qualifying hospital has been contacted.");
+      await loadAll();
+    } catch (err) {
+      showMessage("reqActionMsg", "error", err.message);
+      await loadAll();
+    }
+    return;
+  }
+
+  if (disBtn) {
+    disBtn.disabled = true;
+    showMessage("reqActionMsg", "info", "Discharging patient and releasing reserved resources...");
+    try {
+      await apiFetch(`/api/cases/${encodeURIComponent(disBtn.dataset.caseDischarge)}/discharge`, {
+        method: "POST",
+        body: JSON.stringify({ reason: "Discharged from dashboard" }),
+      });
+      showMessage("reqActionMsg", "ok", "Case discharged and reserved hospital resources released.");
+      await loadAll();
+    } catch (err) {
+      showMessage("reqActionMsg", "error", err.message);
+      await loadAll();
+    }
+    return;
+  }
+
+  if (canBtn) {
+    canBtn.disabled = true;
+    showMessage("reqActionMsg", "info", "Cancelling case and releasing reserved resources...");
+    try {
+      await apiFetch(`/api/cases/${encodeURIComponent(canBtn.dataset.caseCancel)}/cancel`, {
+        method: "POST",
+        body: JSON.stringify({ reason: "Cancelled from dashboard" }),
+      });
+      showMessage("reqActionMsg", "warn", "Case cancelled and any reserved hospital resources released.");
+      await loadAll();
+    } catch (err) {
+      showMessage("reqActionMsg", "error", err.message);
+      await loadAll();
+    }
+  }
+});
+
+document.getElementById("checkTimeoutsBtn").addEventListener("click", async () => {
+  showMessage("reqActionMsg", "info", "Checking 2-minute request timeouts...");
+  try {
+    const res = await apiFetch("/api/requests/check-timeouts", { method: "POST" });
+    showMessage(
+      "reqActionMsg",
+      res.escalated_count > 0 ? "warn" : "ok",
+      res.escalated_count > 0
+        ? `${res.escalated_count} expired request(s) moved to the next qualifying hospital.`
+        : "No pending requests have timed out."
+    );
+    await loadAll();
+  } catch (err) {
+    showMessage("reqActionMsg", "error", err.message);
+  }
+});
+
 document.getElementById("logoutBtn").addEventListener("click", logout);
 document.getElementById("refreshBtn").addEventListener("click", loadAll);
 
@@ -368,9 +581,9 @@ document.getElementById("refreshBtn").addEventListener("click", loadAll);
   }
 
   const hints = {
-    super_admin: "Super Admin: you can view and update any hospital, or open the Admin Console.",
+    super_admin: "Super Admin: you can view and update any hospital, manage requests, or open the Admin Console.",
     hospital_admin: "Hospital Admin: click Update on your assigned hospital to edit beds, blood, doctors, and equipment.",
-    doctor: "Doctor view: you see live hospital capacities and only cases assigned to your own hospital.",
+    doctor: "Doctor view: you see only your own hospital's requests — click Accept & Reserve or Reject above.",
     ambulance: "Ambulance view: check live Chennai hospital capacities or click New Ambulance Case to create an intake record.",
   };
   document.getElementById("roleHint").textContent = hints[currentUser.role] || "";
@@ -380,4 +593,7 @@ document.getElementById("refreshBtn").addEventListener("click", loadAll);
       : "Showing active demo cases across Chennai.";
 
   await loadAll();
+  // Live countdown tick and 15-second auto-check for 2-minute timeouts
+  setInterval(renderRequests, 5000);
+  setInterval(loadAll, 15000);
 })();
