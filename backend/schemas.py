@@ -324,3 +324,26 @@ class BedStatusUpdateRequest(BaseModel):
     case_id: Optional[str] = None
 
 
+HistoryEntryType = Literal["visit", "allergy", "medicine"]
+
+
+class PatientHistoryCreateRequest(BaseModel):
+    """Add a past visit, allergy, or medicine entry to a patient's history."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    entry_type: HistoryEntryType
+    title: str = Field(..., min_length=2, max_length=140)
+    details: str = Field(default="", max_length=400)
+    recorded_at: str = Field(default="", max_length=60)
+
+    @model_validator(mode="after")
+    def clean_fields(self) -> "PatientHistoryCreateRequest":
+        self.title = self.title.strip()
+        self.details = self.details.strip()
+        self.recorded_at = self.recorded_at.strip()
+        if len(self.title) < 2:
+            raise ValueError("Title must be at least 2 characters.")
+        return self
+
+

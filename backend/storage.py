@@ -54,6 +54,30 @@ def _hash_pw(password: str, salt: str) -> str:
     return hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 100_000).hex()
 
 
+def _group_patient_history(
+    case: dict[str, Any],
+    allergy_info: dict[str, Any],
+    entries: list[dict[str, Any]],
+) -> dict[str, Any]:
+    return {
+        "case": {
+            "id": case["id"],
+            "case_code": case["case_code"],
+            "patient_name": case["patient_name"],
+            "age": case["age"],
+            "sex": case["sex"],
+            "blood_group": case["blood_group"],
+            "injury_type": case["injury_type"],
+            "final_severity": case["final_severity"],
+            "status": case["status"],
+        },
+        "allergy_info": allergy_info,
+        "visits": [e for e in entries if e["entry_type"] == "visit"],
+        "allergies": [e for e in entries if e["entry_type"] == "allergy"],
+        "medicines": [e for e in entries if e["entry_type"] == "medicine"],
+    }
+
+
 def _build_bed_map_summary(hosp: dict[str, Any], beds: list[dict[str, Any]]) -> dict[str, Any]:
     counts = {
         "total": len(beds),
@@ -325,6 +349,14 @@ class DataStore:
         case_id: Optional[str],
         user: dict[str, Any],
         token: str,
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def get_patient_history(self, case_id: str, user: dict[str, Any], token: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def add_patient_history_entry(
+        self, case_id: str, payload: dict[str, Any], user: dict[str, Any], token: str
     ) -> dict[str, Any]:
         raise NotImplementedError
 
@@ -1856,6 +1888,54 @@ class SupabaseStore(DataStore):
             )
         return self.list_hospital_beds(hospital_id, user, token)
 
+    def get_patient_history(self, case_id: str, user: dict[str, Any], token: str) -> dict[str, Any]:
+        detail = self.get_case_detail(case_id, user, token)
+        case = detail["case"]
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.get(
+                f"{self.url}/rest/v1/patient_history_entries",
+                headers=self._user_headers(token),
+                params={"case_id": f"eq.{case_id}", "order": "created_at.desc", "select": "*"},
+            )
+            entries = self._handle_response(
+                resp,
+                "Patient History table not found yet. Run sql/08_patient_history.sql in Supabase SQL Editor.",
+            )
+        return _group_patient_history(case, detail["allergy_info"], entries)
+
+    def add_patient_history_entry(
+        self, case_id: str, payload: dict[str, Any], user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        detail = self.get_case_detail(case_id, user, token)
+        case = detail["case"]
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.post(
+                f"{self.url}/rest/v1/patient_history_entries",
+                headers=self._user_headers(token, prefer="return=representation"),
+                json={
+                    "case_id": case_id,
+                    "entry_type": payload["entry_type"],
+                    "title": payload["title"],
+                    "details": payload.get("details", ""),
+                    "recorded_at": payload.get("recorded_at", ""),
+                    "recorded_by": user["id"],
+                },
+            )
+            self._handle_response(resp, "Could not add patient history entry.")
+            client.post(
+                f"{self.url}/rest/v1/case_events",
+                headers=self._user_headers(token),
+                json={
+                    "case_id": case_id,
+                    "hospital_id": case.get("assigned_hospital_id"),
+                    "step_name": "HISTORY",
+                    "status": "warn" if payload["entry_type"] == "allergy" else "info",
+                    "message": f"Added {payload['entry_type']} record: {payload['title']}.",
+                    "actor_id": user["id"],
+                },
+            )
+        return self.get_patient_history(case_id, user, token)
+
 
 # =====================================================================
 # 2. Local Demo / Test Store (Exact mirror of Chennai seed + RLS rules)
@@ -2183,6 +2263,59 @@ def _seed_demo_state() -> dict[str, Any]:
                 }
             )
 
+    history_entries = [
+        {
+            "id": "55555555-5555-4555-8555-555555555101",
+            "case_id": "33333333-3333-4333-8333-333333333101",
+            "entry_type": "visit",
+            "title": "Orthopedic Clinic Follow-up (Fake)",
+            "details": "Left ankle sprain checkup — healed without surgery.",
+            "recorded_at": "2025-09-14",
+            "recorded_by": None,
+            "created_at": now,
+        },
+        {
+            "id": "55555555-5555-4555-8555-555555555102",
+            "case_id": "33333333-3333-4333-8333-333333333101",
+            "entry_type": "allergy",
+            "title": "Penicillin",
+            "details": "Reported skin rash during childhood (fake demo entry).",
+            "recorded_at": "Recorded at intake",
+            "recorded_by": None,
+            "created_at": now,
+        },
+        {
+            "id": "55555555-5555-4555-8555-555555555103",
+            "case_id": "33333333-3333-4333-8333-333333333101",
+            "entry_type": "medicine",
+            "title": "Vitamin D3 Supplement (Fake)",
+            "details": "Taken once weekly — patient-reported fake history.",
+            "recorded_at": "Ongoing",
+            "recorded_by": None,
+            "created_at": now,
+        },
+        {
+            "id": "55555555-5555-4555-8555-555555555201",
+            "case_id": "33333333-3333-4333-8333-333333333102",
+            "entry_type": "visit",
+            "title": "Annual Blood Pressure Check (Fake)",
+            "details": "Routine cardiology screening at T. Nagar clinic.",
+            "recorded_at": "2026-02-10",
+            "recorded_by": None,
+            "created_at": now,
+        },
+        {
+            "id": "55555555-5555-4555-8555-555555555202",
+            "case_id": "33333333-3333-4333-8333-333333333102",
+            "entry_type": "medicine",
+            "title": "BP Tablet — Patient-Reported (Fake)",
+            "details": "Daily morning tablet noted in fake demo record.",
+            "recorded_at": "Ongoing",
+            "recorded_by": None,
+            "created_at": now,
+        },
+    ]
+
     return {
         "hospitals": hospitals,
         "beds": beds,
@@ -2190,6 +2323,7 @@ def _seed_demo_state() -> dict[str, Any]:
         "doctors": doctors,
         "equipment": equipment,
         "cases": cases,
+        "history": history_entries,
         "requests": {},
         "events": events,
         "users": users,
@@ -3636,3 +3770,46 @@ class DemoStore(DataStore):
             )
             hosp["updated_at"] = now_iso
         return self.list_hospital_beds(hospital_id, user, token)
+
+    def get_patient_history(self, case_id: str, user: dict[str, Any], token: str) -> dict[str, Any]:
+        detail = self.get_case_detail(case_id, user, token)
+        entries = [
+            copy.deepcopy(h)
+            for h in self.state["history"]
+            if h["case_id"] == case_id
+        ]
+        entries.sort(key=lambda x: x["created_at"], reverse=True)
+        return _group_patient_history(detail["case"], detail["allergy_info"], entries)
+
+    def add_patient_history_entry(
+        self, case_id: str, payload: dict[str, Any], user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        detail = self.get_case_detail(case_id, user, token)
+        case = detail["case"]
+        now_iso = utc_now_iso()
+        with self._tx_lock:
+            self.state["history"].append(
+                {
+                    "id": str(uuid.uuid4()),
+                    "case_id": case_id,
+                    "entry_type": payload["entry_type"],
+                    "title": payload["title"],
+                    "details": payload.get("details", ""),
+                    "recorded_at": payload.get("recorded_at", ""),
+                    "recorded_by": user["id"],
+                    "created_at": now_iso,
+                }
+            )
+            self.state["events"].append(
+                {
+                    "id": str(uuid.uuid4()),
+                    "case_id": case_id,
+                    "hospital_id": case.get("assigned_hospital_id"),
+                    "step_name": "HISTORY",
+                    "status": "warn" if payload["entry_type"] == "allergy" else "info",
+                    "message": f"Added {payload['entry_type']} record: {payload['title']}.",
+                    "actor_id": user["id"],
+                    "created_at": now_iso,
+                }
+            )
+        return self.get_patient_history(case_id, user, token)

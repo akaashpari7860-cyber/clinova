@@ -79,6 +79,9 @@
           <p><strong>Assigned Hospital:</strong> ${h ? `${escapeHtml(h.name)} (${escapeHtml(h.area)}) · ${escapeHtml(h.phone)}` : "Pending assignment"}</p>
           ${c.match_reason ? `<p class="muted"><strong>Reason:</strong> ${escapeHtml(c.match_reason)}</p>` : ""}
           <p class="muted">Last updated: ${escapeHtml(formatDateTime(c.updated_at))}</p>
+          <div style="margin-top:12px">
+            <a href="history.html?case_id=${encodeURIComponent(c.id)}" class="btn btn-secondary btn-sm">View My Visits, Allergies &amp; Medicines</a>
+          </div>
         `;
 
         if (!data.events || data.events.length === 0) {

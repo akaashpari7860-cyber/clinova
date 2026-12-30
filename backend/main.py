@@ -35,6 +35,7 @@ from backend.schemas import (
     LinkPatientRequest,
     LoginRequest,
     MassAccidentRequest,
+    PatientHistoryCreateRequest,
     ReleaseCaseRequest,
     RequestDecisionRequest,
     SeverityOverrideRequest,
@@ -295,6 +296,28 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
             model=cfg.gemini_model,
             allow_remote=(cfg.app_env != "test"),
         )
+
+    # -------------------- Patient History (visits, allergies, medicines) --------------------
+    @app.get("/api/cases/{case_id}/history")
+    def get_patient_history(
+        case_id: str,
+        ctx: AuthContext = Depends(
+            require_roles("ambulance", "doctor", "hospital_admin", "super_admin", "patient")
+        ),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        return store.get_patient_history(case_id, ctx.user, ctx.token)
+
+    @app.post("/api/cases/{case_id}/history", status_code=201)
+    def add_patient_history_entry(
+        case_id: str,
+        body: PatientHistoryCreateRequest,
+        ctx: AuthContext = Depends(
+            require_roles("ambulance", "doctor", "hospital_admin", "super_admin")
+        ),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        return store.add_patient_history_entry(case_id, body.model_dump(), ctx.user, ctx.token)
 
     @app.patch("/api/cases/{case_id}/severity")
     def raise_case_severity(

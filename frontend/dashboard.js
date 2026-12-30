@@ -325,7 +325,12 @@ function renderCases(cases) {
                   }</td>
                   <td><span class="chip">${escapeHtml(c.status)}</span></td>
                   <td class="muted">${escapeHtml(formatDateTime(c.updated_at))}</td>
-                  <td><button type="button" class="btn-secondary btn-sm" data-open-handover="${escapeHtml(c.id)}">Handover</button></td>
+                  <td>
+                    <div class="nav-actions" style="gap:6px">
+                      <button type="button" class="btn-secondary btn-sm" data-open-handover="${escapeHtml(c.id)}">Handover</button>
+                      <a href="history.html?case_id=${encodeURIComponent(c.id)}" class="btn btn-secondary btn-sm">History</a>
+                    </div>
+                  </td>
                 </tr>`;
             })
             .join("")}

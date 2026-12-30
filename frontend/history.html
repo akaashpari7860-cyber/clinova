@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clinova — Patient History</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="prototype-banner">Prototype - fake data - not for real medical use</div>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="index.html" class="brand">
+        <div class="brand-mark">+</div>
+        <div>
+          <div class="brand-title">Clinova · Patient History</div>
+          <small id="who">Loading account...</small>
+        </div>
+      </a>
+      <div class="nav-actions">
+        <a href="index.html" class="nav-link">Home</a>
+        <a href="dashboard.html" id="backStaffLink" class="btn btn-secondary btn-sm hidden">Dashboard</a>
+        <a href="patient.html" id="backPatientLink" class="btn btn-secondary btn-sm hidden">My Care</a>
+        <button type="button" class="btn-secondary btn-sm" id="logoutBtn">Log Out</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container" style="max-width:920px">
+    <div id="histError"></div>
+
+    <!-- Staff Case Selector (hidden for Patient role) -->
+    <section class="card hidden" id="casePickerCard">
+      <div class="form-row" style="margin-bottom:0">
+        <label for="caseSelect">Select Patient Case (Visible to Your Role)</label>
+        <select id="caseSelect"></select>
+      </div>
+    </section>
+
+    <section class="card" id="patientHeaderCard">
+      <h2>Patient Summary</h2>
+      <div id="patientSummary"><p class="muted">Loading patient history...</p></div>
+    </section>
+
+    <div class="feature-grid" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr));margin-bottom:18px">
+      <section class="card" style="margin-bottom:0">
+        <h2>Allergies</h2>
+        <div id="allergiesBox"><p class="muted">Loading...</p></div>
+      </section>
+
+      <section class="card" style="margin-bottom:0">
+        <h2>Medicines</h2>
+        <p class="muted" style="margin-top:0">Recorded patient history only (fake demo data).</p>
+        <div id="medicinesBox"><p class="muted">Loading...</p></div>
+      </section>
+
+      <section class="card" style="margin-bottom:0">
+        <h2>Past Visits</h2>
+        <div id="visitsBox"><p class="muted">Loading...</p></div>
+      </section>
+    </div>
+
+    <!-- Add History Entry Form (Staff only; hidden for Patient role) -->
+    <section class="card hidden" id="addEntryCard">
+      <h2>Add History Entry (Staff Only)</h2>
+      <div id="addEntryMsg"></div>
+      <form id="addEntryForm">
+        <div class="form-grid">
+          <div class="form-row">
+            <label for="entryType">Type</label>
+            <select id="entryType">
+              <option value="visit">Past Visit</option>
+              <option value="allergy">Allergy</option>
+              <option value="medicine">Medicine (Recorded History)</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label for="entryTitle">Title *</label>
+            <input id="entryTitle" type="text" required minlength="2" maxlength="140" placeholder="e.g., Sulfa allergy / Prior clinic visit">
+          </div>
+          <div class="form-row">
+            <label for="entryDate">Date or Status</label>
+            <input id="entryDate" type="text" maxlength="60" placeholder="e.g., 2026-01-12 or Ongoing">
+          </div>
+        </div>
+        <div class="form-row">
+          <label for="entryDetails">Short Notes</label>
+          <textarea id="entryDetails" rows="2" maxlength="400" placeholder="Optional short note (fake data only)"></textarea>
+        </div>
+        <button type="submit" id="saveEntryBtn">Add to History</button>
+      </form>
+    </section>
+  </main>
+
+  <script src="common.js"></script>
+  <script src="history.js"></script>
+</body>
+</html>
