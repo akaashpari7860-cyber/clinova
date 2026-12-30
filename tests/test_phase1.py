@@ -368,3 +368,20 @@ def test_sql_files_have_schema_rls_and_five_chennai_hospitals() -> None:
         assert f"ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY;" in rls_sql
     assert seed_sql.count("Chennai") >= 5
     assert "super_admin" in boot_sql
+
+
+def test_rls_policies_have_no_cross_table_subquery_recursion() -> None:
+    """Ensure no CREATE POLICY body queries another RLS-protected table directly."""
+    import re
+
+    for rel in ("sql/02_rls.sql", "sql/05_fix_rls_recursion.sql"):
+        sql = (ROOT / rel).read_text(encoding="utf-8")
+        policies = re.findall(r"CREATE POLICY\s+\w+\s+ON\s+public\.(\w+)(.*?);", sql, re.S | re.I)
+        assert policies, f"No policies parsed from {rel}"
+        for table_name, body in policies:
+            referenced = re.findall(r"\bFROM\s+public\.(\w+)", body, re.I)
+            assert not referenced, (
+                f"Policy on public.{table_name} in {rel} directly queries {referenced}; "
+                "use a SECURITY DEFINER helper function to prevent RLS recursion."
+            )
+

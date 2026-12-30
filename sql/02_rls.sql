@@ -25,6 +25,77 @@ AS $$
     SELECT hospital_id FROM public.profiles WHERE id = auth.uid();
 $$;
 
+-- Scoped cross-table RLS helpers (prevent policy-to-policy infinite recursion)
+CREATE OR REPLACE FUNCTION public.my_hospital_has_request_for_case(p_case_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+    SELECT EXISTS (
+        SELECT 1
+        FROM public.hospital_requests r
+        WHERE r.case_id = p_case_id
+          AND r.hospital_id = public.current_user_hospital_id()
+    );
+$$;
+
+CREATE OR REPLACE FUNCTION public.is_my_patient_case(p_case_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+    SELECT EXISTS (
+        SELECT 1
+        FROM public.emergency_cases c
+        WHERE c.id = p_case_id
+          AND c.patient_user_id = auth.uid()
+    );
+$$;
+
+CREATE OR REPLACE FUNCTION public.is_my_assigned_hospital(p_hospital_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+    SELECT EXISTS (
+        SELECT 1
+        FROM public.emergency_cases c
+        WHERE c.patient_user_id = auth.uid()
+          AND c.assigned_hospital_id = p_hospital_id
+    );
+$$;
+
+CREATE OR REPLACE FUNCTION public.is_case_at_my_hospital(p_case_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+    SELECT EXISTS (
+        SELECT 1
+        FROM public.emergency_cases c
+        WHERE c.id = p_case_id
+          AND c.assigned_hospital_id = public.current_user_hospital_id()
+    );
+$$;
+
+REVOKE ALL ON FUNCTION public.my_hospital_has_request_for_case(UUID) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.is_my_patient_case(UUID) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.is_my_assigned_hospital(UUID) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.is_case_at_my_hospital(UUID) FROM PUBLIC;
+
+GRANT EXECUTE ON FUNCTION public.my_hospital_has_request_for_case(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.is_my_patient_case(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.is_my_assigned_hospital(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.is_case_at_my_hospital(UUID) TO authenticated;
+
 -- Prevent non-super-admins from elevating their own role or changing hospital_id
 CREATE OR REPLACE FUNCTION public.guard_profile_role_change()
 RETURNS TRIGGER
@@ -92,11 +163,7 @@ FOR SELECT USING (
     public.current_user_role() IN ('ambulance', 'doctor', 'hospital_admin', 'super_admin')
     OR (
         public.current_user_role() = 'patient'
-        AND EXISTS (
-            SELECT 1 FROM public.emergency_cases c
-            WHERE c.patient_user_id = auth.uid()
-              AND c.assigned_hospital_id = hospitals.id
-        )
+        AND public.is_my_assigned_hospital(hospitals.id)
     )
 );
 
@@ -210,11 +277,7 @@ FOR SELECT USING (
         public.current_user_role() IN ('doctor', 'hospital_admin')
         AND (
             assigned_hospital_id = public.current_user_hospital_id()
-            OR EXISTS (
-                SELECT 1 FROM public.hospital_requests r
-                WHERE r.case_id = emergency_cases.id
-                  AND r.hospital_id = public.current_user_hospital_id()
-            )
+            OR public.my_hospital_has_request_for_case(emergency_cases.id)
         )
     )
     OR (
@@ -257,11 +320,7 @@ FOR SELECT USING (
     )
     OR (
         public.current_user_role() = 'patient'
-        AND EXISTS (
-            SELECT 1 FROM public.emergency_cases c
-            WHERE c.id = hospital_requests.case_id
-              AND c.patient_user_id = auth.uid()
-        )
+        AND public.is_my_patient_case(hospital_requests.case_id)
     )
 );
 
@@ -297,20 +356,12 @@ FOR SELECT USING (
         public.current_user_role() IN ('doctor', 'hospital_admin')
         AND (
             hospital_id = public.current_user_hospital_id()
-            OR EXISTS (
-                SELECT 1 FROM public.emergency_cases c
-                WHERE c.id = case_events.case_id
-                  AND c.assigned_hospital_id = public.current_user_hospital_id()
-            )
+            OR public.is_case_at_my_hospital(case_events.case_id)
         )
     )
     OR (
         public.current_user_role() = 'patient'
-        AND EXISTS (
-            SELECT 1 FROM public.emergency_cases c
-            WHERE c.id = case_events.case_id
-              AND c.patient_user_id = auth.uid()
-        )
+        AND public.is_my_patient_case(case_events.case_id)
     )
 );
 
