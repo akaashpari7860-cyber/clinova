@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clinova — Bed Map</title>
+  <link rel="stylesheet" href="styles.css">
+  <style>
+    .bed-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+      gap: 12px;
+      margin-top: 12px;
+    }
+    .bed-tile {
+      border: 1.5px solid var(--border);
+      border-radius: 14px;
+      padding: 14px;
+      background: #ffffff;
+      transition: border-color 0.15s ease, transform 0.15s ease;
+    }
+    .bed-tile.status-free {
+      border-color: var(--ok-border);
+      background: #f0fdf4;
+    }
+    .bed-tile.status-booked {
+      border-color: var(--accent-border);
+      background: var(--accent-soft);
+    }
+    .bed-tile.status-cleaning {
+      border-color: var(--warn-border);
+      background: var(--warn-bg);
+    }
+    .bed-code {
+      font-size: 16px;
+      font-weight: 800;
+      margin-bottom: 4px;
+    }
+    .bed-actions {
+      display: flex;
+      gap: 5px;
+      flex-wrap: wrap;
+      margin-top: 10px;
+    }
+    .bed-actions button {
+      padding: 4px 9px;
+      font-size: 11px;
+    }
+  </style>
+</head>
+<body>
+  <div class="prototype-banner">Prototype - fake data - not for real medical use</div>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="index.html" class="brand">
+        <div class="brand-mark">+</div>
+        <div>
+          <div class="brand-title">Clinova · Bed Map</div>
+          <small id="who">Loading account...</small>
+        </div>
+      </a>
+      <div class="nav-actions">
+        <a href="index.html" class="nav-link">Home</a>
+        <a href="dashboard.html" class="btn btn-secondary btn-sm">Dashboard</a>
+        <a href="map.html" class="btn btn-secondary btn-sm">Live Map</a>
+        <button type="button" class="btn-secondary btn-sm" id="refreshBtn">Refresh</button>
+        <button type="button" class="btn-secondary btn-sm" id="logoutBtn">Log Out</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="bedPageMsg"></div>
+
+    <section class="card">
+      <div class="form-grid" style="align-items:end">
+        <div class="form-row" style="margin-bottom:0">
+          <label for="hospitalSelect">Select Chennai Hospital</label>
+          <select id="hospitalSelect"></select>
+        </div>
+        <div class="chips" style="margin:0">
+          <span class="chip ok">Free: <strong id="cntFree">--</strong></span>
+          <span class="chip info">Booked: <strong id="cntBooked">--</strong></span>
+          <span class="chip warn">Cleaning: <strong id="cntCleaning">--</strong></span>
+        </div>
+      </div>
+      <p class="muted" id="bedPermissionHint" style="margin:10px 0 0"></p>
+    </section>
+
+    <section class="card">
+      <h2>ICU Ward Beds</h2>
+      <div id="icuBedsGrid" class="bed-grid"><p class="muted">Loading ICU beds...</p></div>
+    </section>
+
+    <section class="card">
+      <h2>Trauma Ward Beds</h2>
+      <div id="traumaBedsGrid" class="bed-grid"><p class="muted">Loading trauma beds...</p></div>
+    </section>
+  </main>
+
+  <script src="common.js"></script>
+  <script src="beds.js"></script>
+</body>
+</html>

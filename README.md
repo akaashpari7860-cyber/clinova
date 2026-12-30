@@ -14,6 +14,7 @@ Clinova is a student prototype for coordinating ambulances and hospitals in Chen
 - **Phase 7 (Complete):** Real-count ICU shortage warning (**Shadow Mode**, no made-up time predictions), live automatic re-routing when a hospital becomes full (releases old booking, picks next hospital, alerts staff), and an admin **"Simulate hospital full"** demo button.
 - **Phase 8 (Complete):** Safe AI handover draft using Gemini free tier (`GEMINI_MODEL` from `.env`) from injury + vitals only (no names/phones sent to AI, no medicines/doses, labelled `"AI draft, not a diagnosis"`), deterministic allergy warnings from stored data, and plain template fallback if AI fails.
 - **Phase 9 (Complete):** Live Leaflet + OpenStreetMap route map (`/map.html`) with OSRM road route + straight-line `"estimate"` fallback, live alerts & Shadow Mode panel, and **Mass Accident Mode** spreading 20 fake Chennai patients (most serious first) across hospitals.
+- **Phase 10 (Complete):** Visual **Bed Map** (`/beds.html`) showing individual ICU & Trauma beds as **free**, **booked**, or **cleaning**, with own-hospital status controls that automatically sync live hospital free-bed counts.
 
 ## Planned Order
 1. Setup, SQL + RLS, Chennai seed, Login, Capacity Dashboard, Patient Portal *(Done)*
@@ -25,7 +26,7 @@ Clinova is a student prototype for coordinating ambulances and hospitals in Chen
 7. Live Re-routing & ICU Shortage ("Shadow Mode") *(Done)*
 8. Safe AI Handover Draft *(Done)*
 9. Live Map, Alerts & Mass Accident Mode *(Done)*
-10. Bed Map (free, booked, cleaning)
+10. Bed Map (free, booked, cleaning) *(Done)*
 11. Patient History Page (visits, allergies, medicines)
 12. Emergency Queue (sorted by priority)
 13. Nurse Handover Notes
@@ -63,7 +64,8 @@ Open your Supabase project → **SQL Editor**, and run these files in order:
 2. `sql/02_rls.sql`
 3. `sql/03_seed_chennai.sql`
 4. `sql/06_atomic_booking.sql` (atomic bed/blood/doctor booking and release RPCs)
-5. Sign up once on `/login.html` (this creates a `patient` account), then run `sql/04_bootstrap_super_admin.sql` (with your email) to promote yourself to `super_admin`.
+5. `sql/07_bed_map.sql` (individual ICU/trauma bed map table, RLS, and seed)
+6. Sign up once on `/login.html` (this creates a `patient` account), then run `sql/04_bootstrap_super_admin.sql` (with your email) to promote yourself to `super_admin`.
 
 ### 4. Start the website
 ```powershell

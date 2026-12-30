@@ -61,3 +61,15 @@ def ensure_hospital_scope(ctx: AuthContext, hospital_id: str) -> None:
     raise HTTPException(
         403, "You can only update resources for your own assigned hospital."
     )
+
+
+def ensure_hospital_staff_scope(ctx: AuthContext, hospital_id: str) -> None:
+    """Doctors and hospital admins can only act on their own hospital; super admins on any."""
+    role = ctx.user.get("role")
+    if role == "super_admin":
+        return
+    if role in ("hospital_admin", "doctor") and ctx.user.get("hospital_id") == hospital_id:
+        return
+    raise HTTPException(
+        403, "You can only update beds or care records for your own assigned hospital."
+    )

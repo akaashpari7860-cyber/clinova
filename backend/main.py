@@ -11,11 +11,19 @@ from typing import Any
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 
-from backend.auth import AuthContext, ensure_hospital_scope, get_auth_context, get_store, require_roles
+from backend.auth import (
+    AuthContext,
+    ensure_hospital_scope,
+    ensure_hospital_staff_scope,
+    get_auth_context,
+    get_store,
+    require_roles,
+)
 from backend.config import PROTOTYPE_BANNER, Settings, load_settings
 from backend.matching import fetch_route_geometry
 from backend.schemas import (
     AmbulanceCaseCreateRequest,
+    BedStatusUpdateRequest,
     BloodGroup,
     BloodUpdateRequest,
     CreateStaffRequest,
@@ -196,6 +204,30 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
     ) -> dict[str, Any]:
         ensure_hospital_scope(ctx, hospital_id)
         return store.upsert_equipment(hospital_id, body.model_dump(), ctx.user, ctx.token)
+
+    # -------------------- Bed Map (free, booked, cleaning) --------------------
+    @app.get("/api/hospitals/{hospital_id}/beds")
+    def list_hospital_beds(
+        hospital_id: str,
+        ctx: AuthContext = Depends(
+            require_roles("ambulance", "doctor", "hospital_admin", "super_admin")
+        ),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        return store.list_hospital_beds(hospital_id, ctx.user, ctx.token)
+
+    @app.patch("/api/hospitals/{hospital_id}/beds/{bed_id}")
+    def update_bed_status(
+        hospital_id: str,
+        bed_id: str,
+        body: BedStatusUpdateRequest,
+        ctx: AuthContext = Depends(require_roles("doctor", "hospital_admin", "super_admin")),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        ensure_hospital_staff_scope(ctx, hospital_id)
+        return store.update_bed_status(
+            hospital_id, bed_id, body.status, body.case_id, ctx.user, ctx.token
+        )
 
     # -------------------- Cases (Role-Scoped) --------------------
     @app.get("/api/cases")

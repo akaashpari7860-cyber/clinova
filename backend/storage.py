@@ -54,6 +54,28 @@ def _hash_pw(password: str, salt: str) -> str:
     return hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 100_000).hex()
 
 
+def _build_bed_map_summary(hosp: dict[str, Any], beds: list[dict[str, Any]]) -> dict[str, Any]:
+    counts = {
+        "total": len(beds),
+        "free": sum(1 for b in beds if b["status"] == "free"),
+        "booked": sum(1 for b in beds if b["status"] == "booked"),
+        "cleaning": sum(1 for b in beds if b["status"] == "cleaning"),
+        "icu_free": sum(1 for b in beds if b["bed_type"] == "icu" and b["status"] == "free"),
+        "icu_booked": sum(1 for b in beds if b["bed_type"] == "icu" and b["status"] == "booked"),
+        "icu_cleaning": sum(1 for b in beds if b["bed_type"] == "icu" and b["status"] == "cleaning"),
+        "trauma_free": sum(1 for b in beds if b["bed_type"] == "trauma" and b["status"] == "free"),
+        "trauma_booked": sum(1 for b in beds if b["bed_type"] == "trauma" and b["status"] == "booked"),
+        "trauma_cleaning": sum(1 for b in beds if b["bed_type"] == "trauma" and b["status"] == "cleaning"),
+    }
+    return {
+        "hospital_id": hosp["id"],
+        "hospital_name": hosp["name"],
+        "area": hosp.get("area", ""),
+        "counts": counts,
+        "beds": beds,
+    }
+
+
 def _summarize_mass_accident(
     incident_name: str,
     inserted_cases: list[dict[str, Any]],
@@ -290,6 +312,20 @@ class DataStore:
         raise NotImplementedError
 
     def clear_mass_accident_demo(self, user: dict[str, Any], token: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def list_hospital_beds(self, hospital_id: str, user: dict[str, Any], token: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def update_bed_status(
+        self,
+        hospital_id: str,
+        bed_id: str,
+        status: str,
+        case_id: Optional[str],
+        user: dict[str, Any],
+        token: str,
+    ) -> dict[str, Any]:
         raise NotImplementedError
 
     def link_patient_to_case(
@@ -1744,6 +1780,82 @@ class SupabaseStore(DataStore):
                 "events": events,
             }
 
+    def list_hospital_beds(self, hospital_id: str, user: dict[str, Any], token: str) -> dict[str, Any]:
+        with httpx.Client(timeout=self.timeout) as client:
+            h_resp = client.get(
+                f"{self.url}/rest/v1/hospitals",
+                headers=self._user_headers(token),
+                params={"id": f"eq.{hospital_id}", "select": "id,name,area,icu_beds_total,icu_beds_available,trauma_beds_total,trauma_beds_available"},
+            )
+            h_rows = self._handle_response(h_resp, "Could not load hospital.")
+            if not h_rows:
+                raise HTTPException(404, "Hospital not found.")
+            hosp = h_rows[0]
+
+            b_resp = client.get(
+                f"{self.url}/rest/v1/hospital_beds",
+                headers=self._user_headers(token),
+                params={"hospital_id": f"eq.{hospital_id}", "order": "bed_type.asc,bed_code.asc", "select": "*"},
+            )
+            beds = self._handle_response(
+                b_resp,
+                "Bed Map table not found yet. Run sql/07_bed_map.sql in Supabase SQL Editor.",
+            )
+            c_rows = client.get(
+                f"{self.url}/rest/v1/emergency_cases",
+                headers=self._user_headers(token),
+                params={"select": "id,case_code,patient_name"},
+            ).json() or []
+        c_map = {c["id"]: c for c in c_rows if isinstance(c, dict) and "id" in c}
+        for b in beds:
+            c = c_map.get(b.get("case_id"))
+            b["case_code"] = c["case_code"] if c else ""
+            b["patient_name"] = c["patient_name"] if c else ""
+        return _build_bed_map_summary(hosp, beds)
+
+    def update_bed_status(
+        self,
+        hospital_id: str,
+        bed_id: str,
+        status: str,
+        case_id: Optional[str],
+        user: dict[str, Any],
+        token: str,
+    ) -> dict[str, Any]:
+        patch_body = {
+            "status": status,
+            "case_id": case_id if status == "booked" else None,
+        }
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.patch(
+                f"{self.url}/rest/v1/hospital_beds",
+                headers=self._user_headers(token, prefer="return=representation"),
+                params={"id": f"eq.{bed_id}", "hospital_id": f"eq.{hospital_id}"},
+                json=patch_body,
+            )
+            rows = self._handle_response(resp, "Could not update bed status.")
+            if not rows:
+                raise HTTPException(404, "Bed not found in this hospital or access denied.")
+
+            # Sync real free counts back to hospitals table so dashboard & matcher match bed map
+            all_beds = self._handle_response(
+                client.get(
+                    f"{self.url}/rest/v1/hospital_beds",
+                    headers=self._user_headers(token),
+                    params={"hospital_id": f"eq.{hospital_id}", "select": "bed_type,status"},
+                ),
+                "Could not recalculate bed counts.",
+            )
+            icu_free = sum(1 for b in all_beds if b["bed_type"] == "icu" and b["status"] == "free")
+            trauma_free = sum(1 for b in all_beds if b["bed_type"] == "trauma" and b["status"] == "free")
+            client.patch(
+                f"{self.url}/rest/v1/hospitals",
+                headers=self._system_failover_headers(token),
+                params={"id": f"eq.{hospital_id}"},
+                json={"icu_beds_available": icu_free, "trauma_beds_available": trauma_free},
+            )
+        return self.list_hospital_beds(hospital_id, user, token)
+
 
 # =====================================================================
 # 2. Local Demo / Test Store (Exact mirror of Chennai seed + RLS rules)
@@ -2028,8 +2140,52 @@ def _seed_demo_state() -> dict[str, Any]:
             "created_at": now,
         }
 
+    beds: list[dict[str, Any]] = []
+    for hid, h in hospitals.items():
+        icu_tot = int(h["icu_beds_total"])
+        icu_avail = int(h["icu_beds_available"])
+        for i in range(1, icu_tot + 1):
+            if i <= icu_avail:
+                st = "free"
+            elif i == icu_tot and (icu_tot - icu_avail) >= 2:
+                st = "cleaning"
+            else:
+                st = "booked"
+            beds.append(
+                {
+                    "id": str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{hid}-ICU-{i:02d}")),
+                    "hospital_id": hid,
+                    "bed_code": f"ICU-{i:02d}",
+                    "bed_type": "icu",
+                    "status": st,
+                    "case_id": None,
+                    "updated_at": now,
+                }
+            )
+        tr_tot = int(h["trauma_beds_total"])
+        tr_avail = int(h["trauma_beds_available"])
+        for i in range(1, tr_tot + 1):
+            if i <= tr_avail:
+                st = "free"
+            elif i == tr_tot and (tr_tot - tr_avail) >= 2:
+                st = "cleaning"
+            else:
+                st = "booked"
+            beds.append(
+                {
+                    "id": str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{hid}-TRM-{i:02d}")),
+                    "hospital_id": hid,
+                    "bed_code": f"TRM-{i:02d}",
+                    "bed_type": "trauma",
+                    "status": st,
+                    "case_id": None,
+                    "updated_at": now,
+                }
+            )
+
     return {
         "hospitals": hospitals,
+        "beds": beds,
         "blood_inventory": blood_inventory,
         "doctors": doctors,
         "equipment": equipment,
@@ -2743,6 +2899,22 @@ class DemoStore(DataStore):
             hosp[bed_field] = int(hosp[bed_field]) - 1
             hosp["updated_at"] = now_iso
 
+            # Sync one free bed card on the Bed Map to 'booked'
+            free_bed = next(
+                (
+                    b
+                    for b in self.state["beds"]
+                    if b["hospital_id"] == hosp["id"]
+                    and b["bed_type"] == bed_type
+                    and b["status"] == "free"
+                ),
+                None,
+            )
+            if free_bed is not None:
+                free_bed["status"] = "booked"
+                free_bed["case_id"] = case["id"]
+                free_bed["updated_at"] = now_iso
+
             chosen_doc["is_available"] = False
             chosen_doc["updated_at"] = now_iso
 
@@ -2890,6 +3062,21 @@ class DemoStore(DataStore):
                                 int(hosp["trauma_beds_total"]), int(hosp["trauma_beds_available"]) + 1
                             )
                         hosp["updated_at"] = now_iso
+
+                        # Sync booked bed card back to 'free'
+                        booked_bed = next(
+                            (
+                                b
+                                for b in self.state["beds"]
+                                if b["hospital_id"] == req["hospital_id"]
+                                and b.get("case_id") == case_id
+                            ),
+                            None,
+                        )
+                        if booked_bed is not None:
+                            booked_bed["status"] = "free"
+                            booked_bed["case_id"] = None
+                            booked_bed["updated_at"] = now_iso
 
                     if req["doctor_id_reserved"]:
                         doc = next(
@@ -3397,3 +3584,55 @@ class DemoStore(DataStore):
             "hospital": hosp,
             "events": events,
         }
+
+    def list_hospital_beds(self, hospital_id: str, user: dict[str, Any], token: str) -> dict[str, Any]:
+        hosp = self.state["hospitals"].get(hospital_id)
+        if not hosp:
+            raise HTTPException(404, "Hospital not found.")
+        visible_cases = {c["id"]: c for c in self.list_cases(user, token)}
+        beds = []
+        for b in sorted(
+            [x for x in self.state["beds"] if x["hospital_id"] == hospital_id],
+            key=lambda x: (x["bed_type"], x["bed_code"]),
+        ):
+            item = copy.deepcopy(b)
+            c = visible_cases.get(b.get("case_id"))
+            item["case_code"] = c["case_code"] if c else ""
+            item["patient_name"] = c["patient_name"] if c else ""
+            beds.append(item)
+        return _build_bed_map_summary(hosp, beds)
+
+    def update_bed_status(
+        self,
+        hospital_id: str,
+        bed_id: str,
+        status: str,
+        case_id: Optional[str],
+        user: dict[str, Any],
+        token: str,
+    ) -> dict[str, Any]:
+        with self._tx_lock:
+            hosp = self.state["hospitals"].get(hospital_id)
+            if not hosp:
+                raise HTTPException(404, "Hospital not found.")
+            bed = next(
+                (b for b in self.state["beds"] if b["id"] == bed_id and b["hospital_id"] == hospital_id),
+                None,
+            )
+            if not bed:
+                raise HTTPException(404, "Bed not found in this hospital.")
+            now_iso = utc_now_iso()
+            bed["status"] = status
+            bed["case_id"] = case_id if status == "booked" else None
+            bed["updated_at"] = now_iso
+
+            # Sync real free counts to hospital record
+            hosp_beds = [b for b in self.state["beds"] if b["hospital_id"] == hospital_id]
+            hosp["icu_beds_available"] = sum(
+                1 for b in hosp_beds if b["bed_type"] == "icu" and b["status"] == "free"
+            )
+            hosp["trauma_beds_available"] = sum(
+                1 for b in hosp_beds if b["bed_type"] == "trauma" and b["status"] == "free"
+            )
+            hosp["updated_at"] = now_iso
+        return self.list_hospital_beds(hospital_id, user, token)

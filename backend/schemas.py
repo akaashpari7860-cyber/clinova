@@ -312,3 +312,15 @@ class MassAccidentRequest(BaseModel):
     patient_count: int = Field(default=20, ge=1, le=30)
 
 
+BedStatus = Literal["free", "booked", "cleaning"]
+
+
+class BedStatusUpdateRequest(BaseModel):
+    """Update a single bed status on the Bed Map."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: BedStatus
+    case_id: Optional[str] = None
+
+
