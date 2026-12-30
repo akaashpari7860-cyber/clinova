@@ -28,6 +28,7 @@ from backend.schemas import (
     BloodGroup,
     BloodUpdateRequest,
     CreateStaffRequest,
+    DischargeSummaryCreateRequest,
     DoctorCreateRequest,
     DoctorUpdateRequest,
     EquipmentUpdateRequest,
@@ -375,6 +376,25 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         store: DataStore = Depends(get_store),
     ) -> dict[str, Any]:
         return store.release_case(case_id, "discharged", body.reason, ctx.user, ctx.token)
+
+    @app.get("/api/cases/{case_id}/discharge-summary")
+    def get_discharge_summary(
+        case_id: str,
+        ctx: AuthContext = Depends(
+            require_roles("ambulance", "doctor", "hospital_admin", "super_admin", "patient")
+        ),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        return store.get_discharge_summary(case_id, ctx.user, ctx.token)
+
+    @app.post("/api/cases/{case_id}/discharge-summary", status_code=201)
+    def create_discharge_summary(
+        case_id: str,
+        body: DischargeSummaryCreateRequest,
+        ctx: AuthContext = Depends(require_roles("doctor", "hospital_admin", "super_admin")),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        return store.create_discharge_summary(case_id, body.model_dump(), ctx.user, ctx.token)
 
     @app.post("/api/cases/{case_id}/arrive")
     def mark_case_arrived(

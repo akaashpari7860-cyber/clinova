@@ -368,3 +368,29 @@ class NurseNoteCreateRequest(BaseModel):
         return self
 
 
+DischargeOutcome = Literal[
+    "Stable — Discharged Home",
+    "Referred / Transferred",
+    "Left Against Advice",
+    "Other",
+]
+
+
+class DischargeSummaryCreateRequest(BaseModel):
+    """Discharge summary that closes the case and frees the booked bed."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    outcome: DischargeOutcome = "Stable — Discharged Home"
+    summary_text: str = Field(..., min_length=5, max_length=1000)
+    follow_up_instructions: str = Field(default="", max_length=600)
+
+    @model_validator(mode="after")
+    def clean_fields(self) -> "DischargeSummaryCreateRequest":
+        self.summary_text = self.summary_text.strip()
+        self.follow_up_instructions = self.follow_up_instructions.strip()
+        if len(self.summary_text) < 5:
+            raise ValueError("Discharge summary must be at least 5 characters.")
+        return self
+
+

@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clinova — Discharge Summary</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="prototype-banner">Prototype - fake data - not for real medical use</div>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="index.html" class="brand">
+        <div class="brand-mark">+</div>
+        <div>
+          <div class="brand-title">Clinova · Discharge Summary</div>
+          <small id="who">Loading account...</small>
+        </div>
+      </a>
+      <div class="nav-actions">
+        <a href="index.html" class="nav-link">Home</a>
+        <a href="dashboard.html" class="btn btn-secondary btn-sm">Dashboard</a>
+        <a href="beds.html" class="btn btn-secondary btn-sm">Bed Map</a>
+        <a href="queue.html" class="btn btn-secondary btn-sm">Queue</a>
+        <button type="button" class="btn-secondary btn-sm" id="logoutBtn">Log Out</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container" style="max-width:860px">
+    <div id="disError"></div>
+
+    <section class="card">
+      <div class="form-row" style="margin-bottom:0">
+        <label for="caseSelect">Select Patient Case</label>
+        <select id="caseSelect"></select>
+      </div>
+      <div id="caseMeta" style="margin-top:12px"></div>
+    </section>
+
+    <section class="card" id="existingSummaryCard" style="display:none">
+      <h2>Saved Discharge Summary</h2>
+      <div id="existingSummaryBox"></div>
+    </section>
+
+    <section class="card">
+      <h2>Write Discharge Summary &amp; Free Bed</h2>
+      <p class="muted" style="margin-top:0">
+        Saving a discharge summary automatically closes the case, releases reserved bed, blood, and doctor, and marks the bed Free on the Bed Map.
+      </p>
+      <div id="disFormMsg"></div>
+      <form id="dischargeForm">
+        <div class="form-row">
+          <label for="disOutcome">Outcome *</label>
+          <select id="disOutcome" required>
+            <option value="Stable — Discharged Home">Stable — Discharged Home</option>
+            <option value="Referred / Transferred">Referred / Transferred</option>
+            <option value="Left Against Advice">Left Against Advice</option>
+            <option value="Other">Other</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label for="disSummary">Discharge Summary *</label>
+          <textarea id="disSummary" rows="4" required minlength="5" maxlength="1000" placeholder="Short summary of care provided and patient status at discharge (fake data only)."></textarea>
+        </div>
+        <div class="form-row">
+          <label for="disFollowUp">Follow-up Instructions</label>
+          <textarea id="disFollowUp" rows="2" maxlength="600" placeholder="e.g., Return to clinic in 7 days for checkup; rest and keep dressing dry."></textarea>
+        </div>
+        <button type="submit" id="saveDisBtn">Save Discharge Summary &amp; Free Bed</button>
+      </form>
+    </section>
+  </main>
+
+  <script src="common.js"></script>
+  <script src="discharge.js"></script>
+</body>
+</html>

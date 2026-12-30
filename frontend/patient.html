@@ -34,6 +34,11 @@
       <div id="caseCard"><p class="muted">Loading your record...</p></div>
     </section>
 
+    <section class="card hidden" id="dischargeCard">
+      <h2>My Discharge Summary</h2>
+      <div id="dischargeBox"></div>
+    </section>
+
     <section class="card">
       <h2>My Care Timeline</h2>
       <p class="muted">Each automated check and status update appears here in order.</p>
@@ -83,6 +88,19 @@
             <a href="history.html?case_id=${encodeURIComponent(c.id)}" class="btn btn-secondary btn-sm">View My Visits, Allergies &amp; Medicines</a>
           </div>
         `;
+
+        if (data.discharge_summary) {
+          const ds = data.discharge_summary;
+          document.getElementById("dischargeCard").classList.remove("hidden");
+          document.getElementById("dischargeBox").innerHTML = `
+            <div class="alert alert-ok"><strong>Outcome:</strong> ${escapeHtml(ds.outcome)}</div>
+            <p><strong>Summary:</strong> ${escapeHtml(ds.summary_text)}</p>
+            ${ds.follow_up_instructions ? `<p><strong>Follow-up:</strong> ${escapeHtml(ds.follow_up_instructions)}</p>` : ""}
+            <p class="muted">Signed by ${escapeHtml(ds.discharged_by_name || "Hospital Doctor")} · ${escapeHtml(formatDateTime(ds.created_at))}</p>
+          `;
+        } else {
+          document.getElementById("dischargeCard").classList.add("hidden");
+        }
 
         if (!data.events || data.events.length === 0) {
           tlBox.innerHTML = '<p class="muted">No care timeline events recorded yet.</p>';

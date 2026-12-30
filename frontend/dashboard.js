@@ -777,6 +777,9 @@ document.getElementById("refreshBtn").addEventListener("click", loadAll);
   if (currentUser.role === "super_admin" || currentUser.role === "hospital_admin") {
     document.getElementById("adminLink").classList.remove("hidden");
   }
+  if (["doctor", "hospital_admin", "super_admin"].includes(currentUser.role)) {
+    document.getElementById("dischargeNavLink").classList.remove("hidden");
+  }
 
   const hints = {
     super_admin: "Super Admin: you can view and update any hospital, manage requests, or open the Admin Console.",

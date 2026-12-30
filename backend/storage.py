@@ -371,6 +371,14 @@ class DataStore:
     ) -> dict[str, Any]:
         raise NotImplementedError
 
+    def get_discharge_summary(self, case_id: str, user: dict[str, Any], token: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def create_discharge_summary(
+        self, case_id: str, payload: dict[str, Any], user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
     def link_patient_to_case(
         self, patient_email: str, case_id: str, user: dict[str, Any], token: str
     ) -> dict[str, Any]:
@@ -1816,11 +1824,21 @@ class SupabaseStore(DataStore):
                 },
             )
             events = self._handle_response(e_resp, "Could not load care timeline.")
+            discharge_summary = None
+            ds_resp = client.get(
+                f"{self.url}/rest/v1/discharge_summaries",
+                headers=self._user_headers(token),
+                params={"case_id": f"eq.{case['id']}", "select": "*"},
+            )
+            if ds_resp.status_code == 200:
+                ds_rows = ds_resp.json() or []
+                discharge_summary = ds_rows[0] if ds_rows else None
             return {
                 "linked": True,
                 "case": case,
                 "hospital": hospital,
                 "events": events,
+                "discharge_summary": discharge_summary,
             }
 
     def list_hospital_beds(self, hospital_id: str, user: dict[str, Any], token: str) -> dict[str, Any]:
@@ -2027,6 +2045,85 @@ class SupabaseStore(DataStore):
                 },
             )
         return self.list_nurse_notes(case_id, user, token)
+
+    def get_discharge_summary(self, case_id: str, user: dict[str, Any], token: str) -> dict[str, Any]:
+        detail = self.get_case_detail(case_id, user, token)
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.get(
+                f"{self.url}/rest/v1/discharge_summaries",
+                headers=self._user_headers(token),
+                params={"case_id": f"eq.{case_id}", "select": "*"},
+            )
+            rows = self._handle_response(
+                resp,
+                "Discharge Summaries table not found yet. Run sql/10_discharge_summaries.sql in Supabase SQL Editor.",
+            )
+        return {"case": detail["case"], "summary": rows[0] if rows else None}
+
+    def create_discharge_summary(
+        self, case_id: str, payload: dict[str, Any], user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        detail = self.get_case_detail(case_id, user, token)
+        case = detail["case"]
+        author_name = user.get("full_name") or user["email"]
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.post(
+                f"{self.url}/rest/v1/discharge_summaries",
+                headers=self._user_headers(
+                    token, prefer="resolution=merge-duplicates,return=representation"
+                ),
+                params={"on_conflict": "case_id"},
+                json={
+                    "case_id": case_id,
+                    "hospital_id": case.get("assigned_hospital_id"),
+                    "discharged_by": user["id"],
+                    "discharged_by_name": author_name,
+                    "outcome": payload["outcome"],
+                    "summary_text": payload["summary_text"],
+                    "follow_up_instructions": payload.get("follow_up_instructions", ""),
+                    "bed_freed": True,
+                },
+            )
+            rows = self._handle_response(
+                resp,
+                "Could not save discharge summary. Run sql/10_discharge_summaries.sql in Supabase first.",
+            )
+            saved = rows[0]
+
+            # Free any bed card linked to this case on the Bed Map (best-effort)
+            client.patch(
+                f"{self.url}/rest/v1/hospital_beds",
+                headers=self._user_headers(token),
+                params={"case_id": f"eq.{case_id}"},
+                json={"status": "free", "case_id": None},
+            )
+
+        release = self.release_case(
+            case_id,
+            "discharged",
+            f"Discharge summary ({payload['outcome']})",
+            user,
+            token,
+        )
+
+        with httpx.Client(timeout=self.timeout) as client:
+            client.post(
+                f"{self.url}/rest/v1/case_events",
+                headers=self._user_headers(token),
+                json={
+                    "case_id": case_id,
+                    "hospital_id": case.get("assigned_hospital_id"),
+                    "step_name": "DISCHARGE_SUMMARY",
+                    "status": "ok",
+                    "message": (
+                        f"Discharge summary saved by {author_name} ({payload['outcome']}). "
+                        "Booked bed & reserved resources released."
+                    ),
+                    "actor_id": user["id"],
+                },
+            )
+        updated = self.get_case_detail(case_id, user, token)
+        return {"ok": True, "case": updated["case"], "summary": saved, "release": release}
 
 
 # =====================================================================
@@ -2440,6 +2537,7 @@ def _seed_demo_state() -> dict[str, Any]:
         "cases": cases,
         "history": history_entries,
         "nurse_notes": nurse_notes,
+        "discharge_summaries": {},
         "requests": {},
         "events": events,
         "users": users,
@@ -3833,6 +3931,7 @@ class DemoStore(DataStore):
             "case": copy.deepcopy(case),
             "hospital": hosp,
             "events": events,
+            "discharge_summary": copy.deepcopy(self.state["discharge_summaries"].get(case["id"])),
         }
 
     def list_hospital_beds(self, hospital_id: str, user: dict[str, Any], token: str) -> dict[str, Any]:
@@ -4000,3 +4099,81 @@ class DemoStore(DataStore):
                 }
             )
         return self.list_nurse_notes(case_id, user, token)
+
+    def get_discharge_summary(self, case_id: str, user: dict[str, Any], token: str) -> dict[str, Any]:
+        detail = self.get_case_detail(case_id, user, token)
+        return {
+            "case": detail["case"],
+            "summary": copy.deepcopy(self.state["discharge_summaries"].get(case_id)),
+        }
+
+    def create_discharge_summary(
+        self, case_id: str, payload: dict[str, Any], user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        detail = self.get_case_detail(case_id, user, token)
+        case = detail["case"]
+        author_name = user.get("full_name") or user["email"]
+
+        # Atomically release bed, blood, doctor and free the Bed Map tile
+        release = self.release_case(
+            case_id,
+            "discharged",
+            f"Discharge summary ({payload['outcome']})",
+            user,
+            token,
+        )
+
+        now_iso = utc_now_iso()
+        with self._tx_lock:
+            # Ensure any booked bed card for this case is freed even if booked directly on Bed Map
+            for b in self.state["beds"]:
+                if b.get("case_id") == case_id and b["status"] == "booked":
+                    b["status"] = "free"
+                    b["case_id"] = None
+                    b["updated_at"] = now_iso
+                    hosp = self.state["hospitals"].get(b["hospital_id"])
+                    if hosp:
+                        hosp_beds = [x for x in self.state["beds"] if x["hospital_id"] == hosp["id"]]
+                        hosp["icu_beds_available"] = sum(
+                            1 for x in hosp_beds if x["bed_type"] == "icu" and x["status"] == "free"
+                        )
+                        hosp["trauma_beds_available"] = sum(
+                            1 for x in hosp_beds if x["bed_type"] == "trauma" and x["status"] == "free"
+                        )
+
+            saved = {
+                "id": str(uuid.uuid4()),
+                "case_id": case_id,
+                "hospital_id": case.get("assigned_hospital_id"),
+                "discharged_by": user["id"],
+                "discharged_by_name": author_name,
+                "outcome": payload["outcome"],
+                "summary_text": payload["summary_text"],
+                "follow_up_instructions": payload.get("follow_up_instructions", ""),
+                "bed_freed": True,
+                "created_at": now_iso,
+            }
+            self.state["discharge_summaries"][case_id] = saved
+            self.state["events"].append(
+                {
+                    "id": str(uuid.uuid4()),
+                    "case_id": case_id,
+                    "hospital_id": case.get("assigned_hospital_id"),
+                    "step_name": "DISCHARGE_SUMMARY",
+                    "status": "ok",
+                    "message": (
+                        f"Discharge summary saved by {author_name} ({payload['outcome']}). "
+                        "Booked bed & reserved resources released."
+                    ),
+                    "actor_id": user["id"],
+                    "created_at": now_iso,
+                }
+            )
+
+        updated = self.get_case_detail(case_id, user, token)
+        return {
+            "ok": True,
+            "case": updated["case"],
+            "summary": copy.deepcopy(saved),
+            "release": release,
+        }

@@ -18,6 +18,7 @@ Clinova is a student prototype for coordinating ambulances and hospitals in Chen
 - **Phase 11 (Complete):** **Patient History Page** (`/history.html`) showing past visits, allergies, and recorded medicines — editable by authorized staff (own hospital for doctors/admins) and read-only for linked patients viewing their own record.
 - **Phase 12 (Complete):** **Emergency Queue** (`/queue.html`) sorted strictly by priority (**High → Medium → Low**, then NEWS2 score, then earliest arrival), with live hospital/priority filters and **Mark Arrived** control.
 - **Phase 13 (Complete):** **Nurse Handover Notes** (`/notes.html`) for structured shift/transfer notes and "watch next" items (staff only, scoped by hospital + RLS, logged to event timeline).
+- **Phase 14 (Complete):** **Discharge Summary** (`/discharge.html`) that records outcome, care summary, and follow-up instructions, closes the case, **automatically frees the booked bed and reserved resources**, and displays the summary in the Patient's My Care portal.
 
 ## Planned Order
 1. Setup, SQL + RLS, Chennai seed, Login, Capacity Dashboard, Patient Portal *(Done)*
@@ -33,7 +34,7 @@ Clinova is a student prototype for coordinating ambulances and hospitals in Chen
 11. Patient History Page (visits, allergies, medicines) *(Done)*
 12. Emergency Queue (sorted by priority) *(Done)*
 13. Nurse Handover Notes *(Done)*
-14. Discharge Summary (frees the bed)
+14. Discharge Summary (frees the bed) *(Done)*
 15. Low Blood & Medicine Stock Alerts
 16. Safety, Audit Log & Full Tests
 17. Deploy on Render Free & Docs
@@ -70,7 +71,8 @@ Open your Supabase project → **SQL Editor**, and run these files in order:
 5. `sql/07_bed_map.sql` (individual ICU/trauma bed map table, RLS, and seed)
 6. `sql/08_patient_history.sql` (patient visits, allergies, and medicines history table, RLS, and seed)
 7. `sql/09_nurse_notes.sql` (staff-only nurse handover notes table, RLS, and seed)
-8. Sign up once on `/login.html` (this creates a `patient` account), then run `sql/04_bootstrap_super_admin.sql` (with your email) to promote yourself to `super_admin`.
+8. `sql/10_discharge_summaries.sql` (discharge summaries table and RLS)
+9. Sign up once on `/login.html` (this creates a `patient` account), then run `sql/04_bootstrap_super_admin.sql` (with your email) to promote yourself to `super_admin`.
 
 ### 4. Start the website
 ```powershell
