@@ -16,6 +16,7 @@ Clinova is a student prototype for coordinating ambulances and hospitals in Chen
 - **Phase 9 (Complete):** Live Leaflet + OpenStreetMap route map (`/map.html`) with OSRM road route + straight-line `"estimate"` fallback, live alerts & Shadow Mode panel, and **Mass Accident Mode** spreading 20 fake Chennai patients (most serious first) across hospitals.
 - **Phase 10 (Complete):** Visual **Bed Map** (`/beds.html`) showing individual ICU & Trauma beds as **free**, **booked**, or **cleaning**, with own-hospital status controls that automatically sync live hospital free-bed counts.
 - **Phase 11 (Complete):** **Patient History Page** (`/history.html`) showing past visits, allergies, and recorded medicines — editable by authorized staff (own hospital for doctors/admins) and read-only for linked patients viewing their own record.
+- **Phase 12 (Complete):** **Emergency Queue** (`/queue.html`) sorted strictly by priority (**High → Medium → Low**, then NEWS2 score, then earliest arrival), with live hospital/priority filters and **Mark Arrived** control.
 
 ## Planned Order
 1. Setup, SQL + RLS, Chennai seed, Login, Capacity Dashboard, Patient Portal *(Done)*
@@ -29,7 +30,7 @@ Clinova is a student prototype for coordinating ambulances and hospitals in Chen
 9. Live Map, Alerts & Mass Accident Mode *(Done)*
 10. Bed Map (free, booked, cleaning) *(Done)*
 11. Patient History Page (visits, allergies, medicines) *(Done)*
-12. Emergency Queue (sorted by priority)
+12. Emergency Queue (sorted by priority) *(Done)*
 13. Nurse Handover Notes
 14. Discharge Summary (frees the bed)
 15. Low Blood & Medicine Stock Alerts

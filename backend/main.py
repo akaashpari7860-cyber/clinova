@@ -21,6 +21,7 @@ from backend.auth import (
 )
 from backend.config import PROTOTYPE_BANNER, Settings, load_settings
 from backend.matching import fetch_route_geometry
+from backend.queue_service import build_emergency_queue
 from backend.schemas import (
     AmbulanceCaseCreateRequest,
     BedStatusUpdateRequest,
@@ -351,6 +352,38 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         store: DataStore = Depends(get_store),
     ) -> dict[str, Any]:
         return store.release_case(case_id, "discharged", body.reason, ctx.user, ctx.token)
+
+    @app.post("/api/cases/{case_id}/arrive")
+    def mark_case_arrived(
+        case_id: str,
+        ctx: AuthContext = Depends(
+            require_roles("ambulance", "doctor", "hospital_admin", "super_admin")
+        ),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        return store.mark_case_arrived(case_id, ctx.user, ctx.token)
+
+    # -------------------- Emergency Queue (Sorted by Priority) --------------------
+    @app.get("/api/queue")
+    def get_emergency_queue(
+        hospital_id: str | None = None,
+        severity: str | None = None,
+        ctx: AuthContext = Depends(
+            require_roles("ambulance", "doctor", "hospital_admin", "super_admin")
+        ),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        effective_hid = hospital_id
+        if ctx.user["role"] in ("doctor", "hospital_admin"):
+            effective_hid = ctx.user.get("hospital_id")
+        cases = store.list_cases(ctx.user, ctx.token)
+        hospitals = store.list_hospitals(ctx.user, ctx.token)
+        return build_emergency_queue(
+            cases,
+            hospitals,
+            hospital_id=effective_hid,
+            severity_filter=severity,
+        )
 
     # -------------------- Hospital Requests & Atomic Booking --------------------
     @app.get("/api/requests")

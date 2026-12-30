@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clinova — Emergency Queue</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="prototype-banner">Prototype - fake data - not for real medical use</div>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="index.html" class="brand">
+        <div class="brand-mark">+</div>
+        <div>
+          <div class="brand-title">Clinova · Emergency Queue</div>
+          <small id="who">Loading account...</small>
+        </div>
+      </a>
+      <div class="nav-actions">
+        <a href="index.html" class="nav-link">Home</a>
+        <a href="dashboard.html" class="btn btn-secondary btn-sm">Dashboard</a>
+        <a href="beds.html" class="btn btn-secondary btn-sm">Bed Map</a>
+        <a href="map.html" class="btn btn-secondary btn-sm">Live Map</a>
+        <button type="button" class="btn-secondary btn-sm" id="refreshBtn">Refresh</button>
+        <button type="button" class="btn-secondary btn-sm" id="logoutBtn">Log Out</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="queueMsg"></div>
+
+    <section class="summary-grid">
+      <div class="stat-card"><div class="stat-label">Active in Queue</div><div class="stat-value" id="qTotal">--</div></div>
+      <div class="stat-card"><div class="stat-label">High Priority</div><div class="stat-value" style="color:var(--danger)" id="qHigh">--</div></div>
+      <div class="stat-card"><div class="stat-label">Medium Priority</div><div class="stat-value" style="color:var(--warn)" id="qMed">--</div></div>
+      <div class="stat-card"><div class="stat-label">Low Priority</div><div class="stat-value" style="color:var(--ok)" id="qLow">--</div></div>
+    </section>
+
+    <section class="card">
+      <div class="hospital-header">
+        <div>
+          <h2>Priority-Sorted Emergency Queue</h2>
+          <p class="muted" style="margin:0">Ordered strictly High → Medium → Low, then highest NEWS2 score, then longest waiting.</p>
+        </div>
+      </div>
+
+      <div class="form-grid" style="margin-top:12px">
+        <div class="form-row" style="margin-bottom:0" id="qHospWrap">
+          <label for="qHospital">Hospital</label>
+          <select id="qHospital"><option value="">All Hospitals</option></select>
+        </div>
+        <div class="form-row" style="margin-bottom:0">
+          <label for="qSeverity">Priority Filter</label>
+          <select id="qSeverity">
+            <option value="">All Priorities</option>
+            <option value="high">High Only</option>
+            <option value="medium">Medium Only</option>
+            <option value="low">Low Only</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="queueTable" style="margin-top:14px"><p class="muted">Loading emergency queue...</p></div>
+    </section>
+  </main>
+
+  <script src="common.js"></script>
+  <script src="queue.js"></script>
+</body>
+</html>

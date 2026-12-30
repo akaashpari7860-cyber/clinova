@@ -360,6 +360,9 @@ class DataStore:
     ) -> dict[str, Any]:
         raise NotImplementedError
 
+    def mark_case_arrived(self, case_id: str, user: dict[str, Any], token: str) -> dict[str, Any]:
+        raise NotImplementedError
+
     def link_patient_to_case(
         self, patient_email: str, case_id: str, user: dict[str, Any], token: str
     ) -> dict[str, Any]:
@@ -1935,6 +1938,35 @@ class SupabaseStore(DataStore):
                 },
             )
         return self.get_patient_history(case_id, user, token)
+
+    def mark_case_arrived(self, case_id: str, user: dict[str, Any], token: str) -> dict[str, Any]:
+        detail = self.get_case_detail(case_id, user, token)
+        case = detail["case"]
+        if case["status"] in ("cancelled", "discharged"):
+            raise HTTPException(409, f"Cannot mark a {case['status']} case as arrived.")
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.patch(
+                f"{self.url}/rest/v1/emergency_cases",
+                headers=self._user_headers(token, prefer="return=representation"),
+                params={"id": f"eq.{case_id}"},
+                json={"status": "arrived"},
+            )
+            rows = self._handle_response(resp, "Could not mark patient as arrived.")
+            if not rows:
+                raise HTTPException(403, "Access denied.")
+            client.post(
+                f"{self.url}/rest/v1/case_events",
+                headers=self._user_headers(token),
+                json={
+                    "case_id": case_id,
+                    "hospital_id": case.get("assigned_hospital_id"),
+                    "step_name": "ARRIVED",
+                    "status": "ok",
+                    "message": f"Patient arrived at ER (marked by {user.get('full_name') or user['email']}).",
+                    "actor_id": user["id"],
+                },
+            )
+        return self.get_case_detail(case_id, user, token)
 
 
 # =====================================================================
@@ -3813,3 +3845,26 @@ class DemoStore(DataStore):
                 }
             )
         return self.get_patient_history(case_id, user, token)
+
+    def mark_case_arrived(self, case_id: str, user: dict[str, Any], token: str) -> dict[str, Any]:
+        detail = self.get_case_detail(case_id, user, token)
+        with self._tx_lock:
+            case = self.state["cases"][detail["case"]["id"]]
+            if case["status"] in ("cancelled", "discharged"):
+                raise HTTPException(409, f"Cannot mark a {case['status']} case as arrived.")
+            now_iso = utc_now_iso()
+            case["status"] = "arrived"
+            case["updated_at"] = now_iso
+            self.state["events"].append(
+                {
+                    "id": str(uuid.uuid4()),
+                    "case_id": case_id,
+                    "hospital_id": case.get("assigned_hospital_id"),
+                    "step_name": "ARRIVED",
+                    "status": "ok",
+                    "message": f"Patient arrived at ER (marked by {user.get('full_name') or user['email']}).",
+                    "actor_id": user["id"],
+                    "created_at": now_iso,
+                }
+            )
+        return self.get_case_detail(case_id, user, token)
