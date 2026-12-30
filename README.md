@@ -11,6 +11,7 @@ Clinova is a student prototype for coordinating ambulances and hospitals in Chen
 - **Phase 4 (Complete):** Deterministic Python NEWS2 severity scoring (never AI), age 16+ & pregnancy manual-assessment rule, missing-vitals no-Low rule, single-parameter 3 rule, raise-only staff override, and `TRIAGE` / `TRIAGE_OVERRIDE` timeline events.
 - **Phase 5 (Complete):** Deterministic hospital matching by code (filters out hospitals lacking specialist, ICU/trauma bed, or compatible red blood cells; ranks by OSRM travel time with straight-line `"estimate"` fallback, then capacity), clear pick reason or loud control-room warning, and full `BED` / `BLOOD` / `DOCTOR` / `ROUTING` event timeline.
 - **Phase 6 (Complete):** Hospital booking requests, Doctor Accept/Reject (own hospital only), single-transaction atomic booking of bed + compatible blood + specialist doctor (no double booking), 2-minute timeout auto-escalation to next hospital, and atomic resource release on cancel or discharge.
+- **Phase 7 (Complete):** Real-count ICU shortage warning (**Shadow Mode**, no made-up time predictions), live automatic re-routing when a hospital becomes full (releases old booking, picks next hospital, alerts staff), and an admin **"Simulate hospital full"** demo button.
 
 ## Planned Order
 1. Setup, SQL + RLS, Chennai seed, Login, Capacity Dashboard, Patient Portal *(Done)*
@@ -19,7 +20,7 @@ Clinova is a student prototype for coordinating ambulances and hospitals in Chen
 4. NEWS2 Severity Score *(Done)*
 5. Hospital Choice & Event Timeline *(Done)*
 6. Request, Accept/Reject & Atomic Booking *(Done)*
-7. Live Re-routing & ICU Shortage ("Shadow Mode")
+7. Live Re-routing & ICU Shortage ("Shadow Mode") *(Done)*
 8. Safe AI Handover Draft
 9. Live Map, Alerts & Mass Accident Mode
 10. Bed Map (free, booked, cleaning)

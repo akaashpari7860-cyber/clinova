@@ -126,7 +126,30 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         store: DataStore = Depends(get_store),
     ) -> dict[str, Any]:
         ensure_hospital_scope(ctx, hospital_id)
-        return store.update_hospital_capacity(hospital_id, body.model_dump(), ctx.user, ctx.token)
+        return store.update_hospital_capacity(
+            hospital_id,
+            body.model_dump(),
+            ctx.user,
+            ctx.token,
+            osrm_base_url=cfg.osrm_base_url,
+            use_osrm=(cfg.app_env != "test"),
+        )
+
+    @app.post("/api/hospitals/{hospital_id}/simulate-full")
+    def simulate_hospital_full(
+        hospital_id: str,
+        ctx: AuthContext = Depends(require_roles("hospital_admin", "super_admin")),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        """Demo trigger: marks hospital beds full, releases bookings, and live re-routes cases."""
+        ensure_hospital_scope(ctx, hospital_id)
+        return store.simulate_hospital_full(
+            hospital_id,
+            ctx.user,
+            ctx.token,
+            osrm_base_url=cfg.osrm_base_url,
+            use_osrm=(cfg.app_env != "test"),
+        )
 
     @app.put("/api/hospitals/{hospital_id}/blood/{blood_group}")
     def update_blood(
@@ -309,6 +332,25 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
             osrm_base_url=cfg.osrm_base_url,
             use_osrm=(cfg.app_env != "test"),
         )
+
+    # -------------------- Shadow Mode & Live Alerts --------------------
+    @app.get("/api/shadow-mode")
+    def shadow_mode(
+        ctx: AuthContext = Depends(
+            require_roles("ambulance", "doctor", "hospital_admin", "super_admin")
+        ),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        return store.get_shadow_mode(ctx.user, ctx.token)
+
+    @app.get("/api/alerts")
+    def list_alerts(
+        ctx: AuthContext = Depends(
+            require_roles("ambulance", "doctor", "hospital_admin", "super_admin")
+        ),
+        store: DataStore = Depends(get_store),
+    ) -> list[dict[str, Any]]:
+        return store.list_alerts(ctx.user, ctx.token)
 
     # -------------------- Admin & Patient Linking --------------------
     @app.get("/api/admin/users")

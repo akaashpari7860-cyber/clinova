@@ -38,6 +38,22 @@
       <div class="stat-card"><div class="stat-label">Free Ventilators</div><div class="stat-value" id="sumVent">--</div></div>
     </section>
 
+    <section class="card" id="shadowModeSection">
+      <div class="hospital-header" style="margin-bottom:6px">
+        <div>
+          <h2 style="margin:0">Shadow Mode · ICU Shortage Warnings</h2>
+          <p class="muted" style="margin:0">Based strictly on real counts of free ICU beds vs incoming high-severity cases (no made-up time prediction).</p>
+        </div>
+        <span class="chip ok" id="shadowBadge">Checking...</span>
+      </div>
+      <div id="shadowModeBox"><p class="muted">Checking ICU counts...</p></div>
+    </section>
+
+    <section class="card hidden" id="alertsSection">
+      <h2>Live Re-route &amp; Staff Alerts</h2>
+      <div id="alertsBox"></div>
+    </section>
+
     <section class="card" id="requestsSection">
       <div class="hospital-header">
         <div>

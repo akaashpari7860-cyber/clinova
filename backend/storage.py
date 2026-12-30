@@ -25,6 +25,7 @@ from fastapi import HTTPException
 from backend.config import Settings
 from backend.matching import get_compatible_blood_groups, get_needed_specialty, match_hospitals
 from backend.news2 import calculate_news2, can_raise_severity
+from backend.shadow_mode import ACTIVE_INCOMING_STATUSES, compute_shadow_mode
 
 REQUEST_TIMEOUT_SECONDS = 120
 
@@ -174,6 +175,23 @@ class DataStore:
 
     def release_case(
         self, case_id: str, new_status: str, reason: str, user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def get_shadow_mode(self, user: dict[str, Any], token: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def list_alerts(self, user: dict[str, Any], token: str, limit: int = 15) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    def simulate_hospital_full(
+        self,
+        hospital_id: str,
+        user: dict[str, Any],
+        token: str,
+        *,
+        osrm_base_url: str = "https://router.project-osrm.org",
+        use_osrm: bool = True,
     ) -> dict[str, Any]:
         raise NotImplementedError
 
@@ -390,7 +408,14 @@ class SupabaseStore(DataStore):
             return created
 
     def update_hospital_capacity(
-        self, hospital_id: str, payload: dict[str, Any], user: dict[str, Any], token: str
+        self,
+        hospital_id: str,
+        payload: dict[str, Any],
+        user: dict[str, Any],
+        token: str,
+        *,
+        osrm_base_url: str = "https://router.project-osrm.org",
+        use_osrm: bool = True,
     ) -> dict[str, Any]:
         with httpx.Client(timeout=self.timeout) as client:
             resp = client.patch(
@@ -402,7 +427,26 @@ class SupabaseStore(DataStore):
             rows = self._handle_response(resp, "Could not update hospital capacity.")
             if not rows:
                 raise HTTPException(404, "Hospital not found or access denied.")
-            return rows[0]
+            updated_hosp = rows[0]
+
+        rerouted = []
+        if (
+            int(updated_hosp.get("icu_beds_available") or 0) == 0
+            or int(updated_hosp.get("trauma_beds_available") or 0) == 0
+        ):
+            rerouted = self._reroute_cases_from_hospital(
+                hospital_id,
+                updated_hosp["name"],
+                user,
+                token,
+                osrm_base_url=osrm_base_url,
+                use_osrm=use_osrm,
+                include_accepted=False,
+                icu_full=(int(updated_hosp.get("icu_beds_available") or 0) == 0),
+                trauma_full=(int(updated_hosp.get("trauma_beds_available") or 0) == 0),
+            )
+        updated_hosp["rerouted_cases"] = rerouted
+        return updated_hosp
 
     def update_blood(
         self, hospital_id: str, blood_group: str, units_available: int, user: dict[str, Any], token: str
@@ -1058,6 +1102,224 @@ class SupabaseStore(DataStore):
                 raise HTTPException(400, msg)
             return resp.json()
 
+    def get_shadow_mode(self, user: dict[str, Any], token: str) -> dict[str, Any]:
+        hdr = self._system_failover_headers(token)
+        with httpx.Client(timeout=self.timeout) as client:
+            hospitals = self._handle_response(
+                client.get(
+                    f"{self.url}/rest/v1/hospitals",
+                    headers=self._user_headers(token),
+                    params={"order": "name.asc", "select": "id,name,area,is_active,icu_beds_available,icu_beds_total"},
+                ),
+                "Could not load hospitals for Shadow Mode.",
+            )
+            cases = self._handle_response(
+                client.get(
+                    f"{self.url}/rest/v1/emergency_cases",
+                    headers=hdr,
+                    params={"select": "id,assigned_hospital_id,status,final_severity"},
+                ),
+                "Could not load incoming critical counts.",
+            )
+        return compute_shadow_mode(hospitals, cases)
+
+    def list_alerts(self, user: dict[str, Any], token: str, limit: int = 15) -> list[dict[str, Any]]:
+        with httpx.Client(timeout=self.timeout) as client:
+            e_resp = client.get(
+                f"{self.url}/rest/v1/case_events",
+                headers=self._user_headers(token),
+                params={
+                    "step_name": "in.(REROUTE_ALERT,TIMEOUT,DOCTOR_DECISION,ROUTING)",
+                    "status": "in.(warn,error)",
+                    "order": "created_at.desc",
+                    "limit": str(limit),
+                    "select": "*",
+                },
+            )
+            events = self._handle_response(e_resp, "Could not load alerts.")
+            c_rows = self._handle_response(
+                client.get(
+                    f"{self.url}/rest/v1/emergency_cases",
+                    headers=self._user_headers(token),
+                    params={"select": "id,case_code,patient_name,status,assigned_hospital_id"},
+                ),
+                "Could not load cases.",
+            )
+        c_map = {c["id"]: c for c in c_rows}
+        for ev in events:
+            c = c_map.get(ev["case_id"], {})
+            ev["case_code"] = c.get("case_code", "")
+            ev["patient_name"] = c.get("patient_name", "")
+            ev["case_status"] = c.get("status", "")
+        return events
+
+    def _reroute_cases_from_hospital(
+        self,
+        hospital_id: str,
+        hospital_name: str,
+        user: dict[str, Any],
+        token: str,
+        *,
+        osrm_base_url: str,
+        use_osrm: bool,
+        include_accepted: bool,
+        icu_full: bool,
+        trauma_full: bool,
+    ) -> list[dict[str, Any]]:
+        hdr = self._system_failover_headers(token)
+        rerouted_summary: list[dict[str, Any]] = []
+        target_statuses = {"awaiting_hospital", "accepted", "en_route"} if include_accepted else {"awaiting_hospital"}
+
+        with httpx.Client(timeout=self.timeout) as client:
+            cases = self._handle_response(
+                client.get(
+                    f"{self.url}/rest/v1/emergency_cases",
+                    headers=hdr,
+                    params={"assigned_hospital_id": f"eq.{hospital_id}", "select": "*"},
+                ),
+                "Could not inspect assigned cases.",
+            )
+
+            for c in cases:
+                if c.get("status") not in target_statuses:
+                    continue
+                needs_icu = (c.get("final_severity") or "").lower() == "high"
+                if needs_icu and not icu_full:
+                    continue
+                if not needs_icu and not trauma_full:
+                    continue
+
+                # Release any accepted blood/doctor reservation on the full hospital (keep beds at 0!)
+                reqs = self._handle_response(
+                    client.get(
+                        f"{self.url}/rest/v1/hospital_requests",
+                        headers=hdr,
+                        params={"case_id": f"eq.{c['id']}", "select": "*"},
+                    ),
+                    "Could not inspect case requests.",
+                )
+                tried = {hospital_id}
+                for r in reqs:
+                    if r.get("status") in ("rejected", "timed_out", "rerouted"):
+                        tried.add(r["hospital_id"])
+                    if r["hospital_id"] == hospital_id and r["status"] in ("pending", "accepted"):
+                        if r["status"] == "accepted":
+                            if r.get("doctor_id_reserved"):
+                                client.patch(
+                                    f"{self.url}/rest/v1/doctors",
+                                    headers=hdr,
+                                    params={"id": f"eq.{r['doctor_id_reserved']}"},
+                                    json={"is_available": True},
+                                )
+                            if int(r.get("blood_units_reserved") or 0) > 0 and r.get("blood_group_reserved"):
+                                b_rows = client.get(
+                                    f"{self.url}/rest/v1/blood_inventory",
+                                    headers=hdr,
+                                    params={
+                                        "hospital_id": f"eq.{hospital_id}",
+                                        "blood_group": f"eq.{r['blood_group_reserved']}",
+                                        "select": "id,units_available",
+                                    },
+                                ).json() or []
+                                if b_rows:
+                                    client.patch(
+                                        f"{self.url}/rest/v1/blood_inventory",
+                                        headers=hdr,
+                                        params={"id": f"eq.{b_rows[0]['id']}"},
+                                        json={
+                                            "units_available": int(b_rows[0]["units_available"])
+                                            + int(r["blood_units_reserved"])
+                                        },
+                                    )
+                        client.patch(
+                            f"{self.url}/rest/v1/hospital_requests",
+                            headers=hdr,
+                            params={"id": f"eq.{r['id']}"},
+                            json={
+                                "status": "rerouted",
+                                "decision_note": f"{hospital_name} became full — auto re-routed",
+                            },
+                        )
+
+                client.post(
+                    f"{self.url}/rest/v1/case_events",
+                    headers=hdr,
+                    json={
+                        "case_id": c["id"],
+                        "hospital_id": hospital_id,
+                        "step_name": "REROUTE_ALERT",
+                        "status": "warn",
+                        "message": (
+                            f"ALERT: {hospital_name} became full! Released old booking for "
+                            f"{c['case_code']} ({c['patient_name']}) and switching to next qualifying hospital."
+                        ),
+                        "actor_id": user["id"],
+                    },
+                )
+
+                failover = self.match_case_hospital(
+                    c["id"],
+                    user,
+                    token,
+                    osrm_base_url=osrm_base_url,
+                    use_osrm=use_osrm,
+                    excluded_hospital_ids=tried,
+                    use_system_headers=True,
+                )
+                match_info = failover.get("match") or {}
+                rec = match_info.get("recommended")
+                rerouted_summary.append(
+                    {
+                        "case_id": c["id"],
+                        "case_code": c["case_code"],
+                        "patient_name": c["patient_name"],
+                        "new_hospital_id": rec["hospital_id"] if rec else None,
+                        "new_hospital_name": rec["hospital_name"] if rec else None,
+                        "control_room_alert": bool(match_info.get("control_room_alert")),
+                    }
+                )
+        return rerouted_summary
+
+    def simulate_hospital_full(
+        self,
+        hospital_id: str,
+        user: dict[str, Any],
+        token: str,
+        *,
+        osrm_base_url: str = "https://router.project-osrm.org",
+        use_osrm: bool = True,
+    ) -> dict[str, Any]:
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.patch(
+                f"{self.url}/rest/v1/hospitals",
+                headers=self._user_headers(token, prefer="return=representation"),
+                params={"id": f"eq.{hospital_id}"},
+                json={"icu_beds_available": 0, "trauma_beds_available": 0},
+            )
+            rows = self._handle_response(resp, "Could not mark hospital full.")
+            if not rows:
+                raise HTTPException(404, "Hospital not found or access denied.")
+            hosp = rows[0]
+
+        rerouted = self._reroute_cases_from_hospital(
+            hospital_id,
+            hosp["name"],
+            user,
+            token,
+            osrm_base_url=osrm_base_url,
+            use_osrm=use_osrm,
+            include_accepted=True,
+            icu_full=True,
+            trauma_full=True,
+        )
+        return {
+            "ok": True,
+            "hospital_id": hospital_id,
+            "hospital_name": hosp["name"],
+            "rerouted_count": len(rerouted),
+            "rerouted_cases": rerouted,
+        }
+
     def link_patient_to_case(
         self, patient_email: str, case_id: str, user: dict[str, Any], token: str
     ) -> dict[str, Any]:
@@ -1548,14 +1810,40 @@ class DemoStore(DataStore):
         return out
 
     def update_hospital_capacity(
-        self, hospital_id: str, payload: dict[str, Any], user: dict[str, Any], token: str
+        self,
+        hospital_id: str,
+        payload: dict[str, Any],
+        user: dict[str, Any],
+        token: str,
+        *,
+        osrm_base_url: str = "https://router.project-osrm.org",
+        use_osrm: bool = True,
     ) -> dict[str, Any]:
-        h = self.state["hospitals"].get(hospital_id)
-        if not h:
-            raise HTTPException(404, "Hospital not found.")
-        h.update(payload)
-        h["updated_at"] = utc_now_iso()
-        return copy.deepcopy(h)
+        with self._tx_lock:
+            h = self.state["hospitals"].get(hospital_id)
+            if not h:
+                raise HTTPException(404, "Hospital not found.")
+            h.update(payload)
+            h["updated_at"] = utc_now_iso()
+            icu_full = int(h["icu_beds_available"]) == 0
+            trauma_full = int(h["trauma_beds_available"]) == 0
+            hosp_name = h["name"]
+
+        rerouted = []
+        if icu_full or trauma_full:
+            rerouted = self._reroute_cases_from_hospital_demo(
+                hospital_id,
+                hosp_name,
+                user,
+                osrm_base_url=osrm_base_url,
+                use_osrm=use_osrm,
+                include_accepted=False,
+                icu_full=icu_full,
+                trauma_full=trauma_full,
+            )
+        out = copy.deepcopy(self.state["hospitals"][hospital_id])
+        out["rerouted_cases"] = rerouted
+        return out
 
     def update_blood(
         self, hospital_id: str, blood_group: str, units_available: int, user: dict[str, Any], token: str
@@ -2319,6 +2607,171 @@ class DemoStore(DataStore):
                 "new_status": new_status,
                 "released_reservations": released_count,
             }
+
+    def get_shadow_mode(self, user: dict[str, Any], token: str) -> dict[str, Any]:
+        hospitals = list(self.state["hospitals"].values())
+        cases = list(self.state["cases"].values())
+        return compute_shadow_mode(hospitals, cases)
+
+    def list_alerts(self, user: dict[str, Any], token: str, limit: int = 15) -> list[dict[str, Any]]:
+        visible_cases = {c["id"]: c for c in self.list_cases(user, token)}
+        alert_steps = {"REROUTE_ALERT", "TIMEOUT", "DOCTOR_DECISION", "ROUTING"}
+        role = user["role"]
+        out = []
+        for ev in sorted(self.state["events"], key=lambda x: x["created_at"], reverse=True):
+            if ev["step_name"] not in alert_steps or ev["status"] not in ("warn", "error"):
+                continue
+            if role in ("doctor", "hospital_admin"):
+                if (
+                    ev.get("hospital_id") != user.get("hospital_id")
+                    and ev["case_id"] not in visible_cases
+                ):
+                    continue
+            item = copy.deepcopy(ev)
+            c = self.state["cases"].get(ev["case_id"], {})
+            item["case_code"] = c.get("case_code", "")
+            item["patient_name"] = c.get("patient_name", "")
+            item["case_status"] = c.get("status", "")
+            out.append(item)
+            if len(out) >= limit:
+                break
+        return out
+
+    def _reroute_cases_from_hospital_demo(
+        self,
+        hospital_id: str,
+        hospital_name: str,
+        user: dict[str, Any],
+        *,
+        osrm_base_url: str,
+        use_osrm: bool,
+        include_accepted: bool,
+        icu_full: bool,
+        trauma_full: bool,
+    ) -> list[dict[str, Any]]:
+        target_statuses = ACTIVE_INCOMING_STATUSES if include_accepted else {"awaiting_hospital"}
+        rerouted_summary: list[dict[str, Any]] = []
+        with self._tx_lock:
+            affected = [
+                c
+                for c in self.state["cases"].values()
+                if c.get("assigned_hospital_id") == hospital_id and c.get("status") in target_statuses
+            ]
+            for c in affected:
+                needs_icu = (c.get("final_severity") or "").lower() == "high"
+                if needs_icu and not icu_full:
+                    continue
+                if not needs_icu and not trauma_full:
+                    continue
+
+                now_iso = utc_now_iso()
+                tried = {hospital_id}
+                for r in self.state["requests"].values():
+                    if r["case_id"] != c["id"]:
+                        continue
+                    if r["status"] in ("rejected", "timed_out", "rerouted"):
+                        tried.add(r["hospital_id"])
+                    if r["hospital_id"] == hospital_id and r["status"] in ("pending", "accepted"):
+                        if r["status"] == "accepted":
+                            # Release reserved doctor & blood on the full hospital (keep beds at 0!)
+                            if r.get("doctor_id_reserved"):
+                                doc = next(
+                                    (d for d in self.state["doctors"] if d["id"] == r["doctor_id_reserved"]),
+                                    None,
+                                )
+                                if doc:
+                                    doc["is_available"] = True
+                                    doc["updated_at"] = now_iso
+                            if int(r.get("blood_units_reserved") or 0) > 0 and r.get("blood_group_reserved"):
+                                b_row = next(
+                                    (
+                                        b
+                                        for b in self.state["blood_inventory"]
+                                        if b["hospital_id"] == hospital_id
+                                        and b["blood_group"] == r["blood_group_reserved"]
+                                    ),
+                                    None,
+                                )
+                                if b_row:
+                                    b_row["units_available"] = int(b_row["units_available"]) + int(
+                                        r["blood_units_reserved"]
+                                    )
+                                    b_row["updated_at"] = now_iso
+                        r["status"] = "rerouted"
+                        r["decision_note"] = f"{hospital_name} became full — auto re-routed"
+                        r["updated_at"] = now_iso
+
+                self.state["events"].append(
+                    {
+                        "id": str(uuid.uuid4()),
+                        "case_id": c["id"],
+                        "hospital_id": hospital_id,
+                        "step_name": "REROUTE_ALERT",
+                        "status": "warn",
+                        "message": (
+                            f"ALERT: {hospital_name} became full! Released old booking for "
+                            f"{c['case_code']} ({c['patient_name']}) and switching to next qualifying hospital."
+                        ),
+                        "actor_id": user["id"],
+                        "created_at": utc_now_iso(),
+                    }
+                )
+
+                res, _ = self._match_case_internal(
+                    c["id"],
+                    user,
+                    osrm_base_url=osrm_base_url,
+                    use_osrm=use_osrm,
+                    excluded_hospital_ids=tried,
+                )
+                rec = res.get("recommended")
+                rerouted_summary.append(
+                    {
+                        "case_id": c["id"],
+                        "case_code": c["case_code"],
+                        "patient_name": c["patient_name"],
+                        "new_hospital_id": rec["hospital_id"] if rec else None,
+                        "new_hospital_name": rec["hospital_name"] if rec else None,
+                        "control_room_alert": bool(res.get("control_room_alert")),
+                    }
+                )
+        return rerouted_summary
+
+    def simulate_hospital_full(
+        self,
+        hospital_id: str,
+        user: dict[str, Any],
+        token: str,
+        *,
+        osrm_base_url: str = "https://router.project-osrm.org",
+        use_osrm: bool = True,
+    ) -> dict[str, Any]:
+        with self._tx_lock:
+            hosp = self.state["hospitals"].get(hospital_id)
+            if not hosp:
+                raise HTTPException(404, "Hospital not found.")
+            hosp["icu_beds_available"] = 0
+            hosp["trauma_beds_available"] = 0
+            hosp["updated_at"] = utc_now_iso()
+            hosp_name = hosp["name"]
+
+        rerouted = self._reroute_cases_from_hospital_demo(
+            hospital_id,
+            hosp_name,
+            user,
+            osrm_base_url=osrm_base_url,
+            use_osrm=use_osrm,
+            include_accepted=True,
+            icu_full=True,
+            trauma_full=True,
+        )
+        return {
+            "ok": True,
+            "hospital_id": hospital_id,
+            "hospital_name": hosp_name,
+            "rerouted_count": len(rerouted),
+            "rerouted_cases": rerouted,
+        }
 
     def link_patient_to_case(
         self, patient_email: str, case_id: str, user: dict[str, Any], token: str

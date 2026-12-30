@@ -509,11 +509,42 @@ document.getElementById("casesList").addEventListener("click", (e) => {
 document.getElementById("refreshCasesBtn").addEventListener("click", loadCases);
 document.getElementById("logoutBtn").addEventListener("click", logout);
 
+async function loadAmbAlerts() {
+  const card = document.getElementById("ambAlertsCard");
+  const box = document.getElementById("ambAlertsBox");
+  if (!card || !box) return;
+  try {
+    const alerts = await apiFetch("/api/alerts");
+    if (!alerts || !alerts.length) {
+      card.classList.add("hidden");
+      return;
+    }
+    card.classList.remove("hidden");
+    box.innerHTML = alerts
+      .slice(0, 5)
+      .map((a) => {
+        const cls = a.status === "error" ? "alert-error" : "alert-warn";
+        return `
+          <div class="alert ${cls}" style="margin-bottom:8px">
+            <strong>${escapeHtml(a.step_name)}</strong>
+            ${a.case_code ? ` · <strong>${escapeHtml(a.case_code)}</strong>` : ""}:
+            ${escapeHtml(a.message)}
+            <div class="muted">${escapeHtml(formatDateTime(a.created_at))}</div>
+          </div>`;
+      })
+      .join("");
+  } catch (_) {}
+}
+
 (async () => {
   ambUser = await requireAuth(["ambulance", "super_admin"]);
   if (!ambUser) return;
   document.getElementById("who").textContent =
     `${ambUser.full_name || ambUser.email} · ${roleLabel(ambUser.role)}`;
   syncPregnancyToggle();
-  await loadCases();
+  await Promise.all([loadCases(), loadAmbAlerts()]);
+  setInterval(() => {
+    loadAmbAlerts();
+    loadCases();
+  }, 10000);
 })();

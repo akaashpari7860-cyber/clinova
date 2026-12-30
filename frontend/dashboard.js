@@ -141,6 +141,55 @@ function canEditHospital(hospitalId) {
   return false;
 }
 
+function renderShadowMode(data) {
+  const box = document.getElementById("shadowModeBox");
+  const badge = document.getElementById("shadowBadge");
+  if (!box || !badge) return;
+  const alerts = (data && data.alerts) || [];
+  if (!alerts.length) {
+    badge.textContent = "All Hospitals Normal";
+    badge.className = "chip ok";
+    box.innerHTML = '<div class="alert alert-ok" style="margin-bottom:0">No ICU shortage detected right now across active Chennai hospitals (real bed vs incoming critical counts).</div>';
+    return;
+  }
+  badge.textContent = `${alerts.length} ICU Warning${alerts.length > 1 ? "s" : ""}`;
+  badge.className = "chip danger";
+  box.innerHTML = alerts
+    .map((a) => {
+      const cls = a.level === "exhausted" ? "alert-error" : "alert-warn";
+      return `
+        <div class="alert ${cls}" style="margin-bottom:8px">
+          <strong>${escapeHtml(a.level === "exhausted" ? "ICU FULL" : "ICU SHORTAGE")}:</strong>
+          ${escapeHtml(a.message)}
+        </div>`;
+    })
+    .join("");
+}
+
+function renderAlerts(alerts) {
+  const sec = document.getElementById("alertsSection");
+  const box = document.getElementById("alertsBox");
+  if (!sec || !box) return;
+  if (!alerts || !alerts.length) {
+    sec.classList.add("hidden");
+    return;
+  }
+  sec.classList.remove("hidden");
+  box.innerHTML = alerts
+    .slice(0, 6)
+    .map((a) => {
+      const cls = a.status === "error" ? "alert-error" : "alert-warn";
+      return `
+        <div class="alert ${cls}" style="margin-bottom:8px">
+          <strong>${escapeHtml(a.step_name)}</strong>
+          ${a.case_code ? ` · <strong>${escapeHtml(a.case_code)}</strong>` : ""}:
+          ${escapeHtml(a.message)}
+          <div class="muted">${escapeHtml(formatDateTime(a.created_at))}</div>
+        </div>`;
+    })
+    .join("");
+}
+
 function renderHospitals() {
   const grid = document.getElementById("hospitalGrid");
   if (!hospitalsCache.length) {
@@ -196,7 +245,10 @@ function renderHospitals() {
             </div>
             ${
               canEditHospital(h.id)
-                ? `<button type="button" class="btn-sm" data-edit-hosp="${escapeHtml(h.id)}">Update</button>`
+                ? `<div class="nav-actions" style="gap:6px">
+                     <button type="button" class="btn-sm" data-edit-hosp="${escapeHtml(h.id)}">Update</button>
+                     <button type="button" class="btn-secondary btn-sm" data-sim-full="${escapeHtml(h.id)}">Simulate hospital full</button>
+                   </div>`
                 : ""
             }
           </div>
@@ -283,13 +335,17 @@ function renderCases(cases) {
 async function loadAll() {
   showMessage("dashError", "", "");
   try {
-    const [hospitals, cases, requests] = await Promise.all([
+    const [hospitals, cases, requests, shadow, alerts] = await Promise.all([
       apiFetch("/api/hospitals"),
       apiFetch("/api/cases"),
       apiFetch("/api/requests"),
+      apiFetch("/api/shadow-mode"),
+      apiFetch("/api/alerts"),
     ]);
     hospitalsCache = hospitals;
     requestsCache = requests;
+    renderShadowMode(shadow);
+    renderAlerts(alerts);
     renderRequests();
     renderHospitals();
     renderCases(cases);
@@ -344,9 +400,53 @@ function renderModalDoctors(h) {
     .join("");
 }
 
-document.getElementById("hospitalGrid").addEventListener("click", (e) => {
-  const btn = e.target.closest("[data-edit-hosp]");
-  if (btn) openEditModal(btn.dataset.editHosp);
+document.getElementById("hospitalGrid").addEventListener("click", async (e) => {
+  const editBtn = e.target.closest("[data-edit-hosp]");
+  if (editBtn) {
+    openEditModal(editBtn.dataset.editHosp);
+    return;
+  }
+  const simBtn = e.target.closest("[data-sim-full]");
+  if (simBtn) {
+    const hid = simBtn.dataset.simFull;
+    const h = hospitalsCache.find((x) => x.id === hid);
+    const hName = h ? h.name : "this hospital";
+    if (!window.confirm(`Simulate ${hName} becoming FULL (0 ICU & 0 trauma beds) and auto re-route active patients?`)) {
+      return;
+    }
+    simBtn.disabled = true;
+    simBtn.textContent = "Re-routing...";
+    showMessage("reqActionMsg", "warn", `Simulating ${hName} full and re-routing active cases...`);
+    try {
+      const res = await apiFetch(`/api/hospitals/${encodeURIComponent(hid)}/simulate-full`, {
+        method: "POST",
+      });
+      if (res.rerouted_count > 0) {
+        const summary = res.rerouted_cases
+          .map((c) =>
+            c.control_room_alert
+              ? `${c.case_code} → CALL CONTROL ROOM`
+              : `${c.case_code} → ${c.new_hospital_name}`
+          )
+          .join("; ");
+        showMessage(
+          "reqActionMsg",
+          "warn",
+          `${res.hospital_name} is now FULL. Re-routed ${res.rerouted_count} case(s): ${summary}`
+        );
+      } else {
+        showMessage(
+          "reqActionMsg",
+          "warn",
+          `${res.hospital_name} is now FULL (0 ICU & 0 trauma beds). No active incoming cases needed re-routing.`
+        );
+      }
+      await loadAll();
+    } catch (err) {
+      showMessage("reqActionMsg", "error", err.message);
+      await loadAll();
+    }
+  }
 });
 
 document.getElementById("closeModalBtn").addEventListener("click", () => {
