@@ -264,3 +264,23 @@ class AmbulanceCaseCreateRequest(BaseModel):
             self.temperature_c = round(self.temperature_c, 1)
 
         return self
+
+
+SeverityLevel = Literal["low", "medium", "high"]
+
+
+class SeverityOverrideRequest(BaseModel):
+    """Raise-only clinical severity override (lowering is rejected by code)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    new_severity: SeverityLevel
+    reason: str = Field(..., min_length=3, max_length=240)
+
+    @model_validator(mode="after")
+    def clean_reason(self) -> "SeverityOverrideRequest":
+        self.reason = self.reason.strip()
+        if len(self.reason) < 3:
+            raise ValueError("Please enter a short clinical reason (at least 3 characters).")
+        return self
+

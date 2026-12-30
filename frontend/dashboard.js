@@ -141,12 +141,17 @@ function renderCases(cases) {
             .map((c) => {
               const sevCls =
                 c.final_severity === "high" ? "danger" : c.final_severity === "medium" ? "warn" : "ok";
+              const scoreTxt = c.manual_assessment_required
+                ? " (Manual)"
+                : c.news2_score !== null && c.news2_score !== undefined
+                ? ` (NEWS2 ${c.news2_score})`
+                : "";
               return `
                 <tr>
                   <td><strong>${escapeHtml(c.case_code)}</strong></td>
                   <td>${escapeHtml(c.patient_name)} (${escapeHtml(c.age)}y)</td>
                   <td>${escapeHtml(c.injury_type)}</td>
-                  <td><span class="chip ${sevCls}">${escapeHtml((c.final_severity || "").toUpperCase())}</span></td>
+                  <td><span class="chip ${sevCls}">${escapeHtml((c.final_severity || "").toUpperCase())}</span><span class="muted">${escapeHtml(scoreTxt)}</span></td>
                   <td>${escapeHtml(hospMap[c.assigned_hospital_id] || "Unassigned")}</td>
                   <td><span class="chip">${escapeHtml(c.status)}</span></td>
                   <td class="muted">${escapeHtml(formatDateTime(c.updated_at))}</td>

@@ -60,36 +60,103 @@ function clientValidate(payload) {
   return "";
 }
 
+function severityChipClass(sev) {
+  if (sev === "high") return "danger";
+  if (sev === "medium") return "warn";
+  if (sev === "low") return "ok";
+  return "";
+}
+
 function renderSelectedCase(detail) {
   const card = document.getElementById("selectedCaseCard");
   const box = document.getElementById("selectedCaseContent");
   const c = detail.case;
+  const triage = detail.triage || {};
   const events = detail.events || [];
+  const breakdown = triage.breakdown || {};
   card.style.display = "block";
 
-  const vitalChip = (label, val, unit = "") =>
-    `<span class="chip">${escapeHtml(label)}: <strong>${val === null || val === undefined ? "Missing" : escapeHtml(val) + unit}</strong></span>`;
+  const vitalChip = (label, key, val, unit = "") => {
+    const pts = breakdown[key];
+    const ptsText = pts === null || pts === undefined ? "" : ` (+${pts})`;
+    const cls = pts === 3 ? "danger" : pts === 2 ? "warn" : "";
+    return `<span class="chip ${cls}">${escapeHtml(label)}: <strong>${val === null || val === undefined ? "Missing" : escapeHtml(val) + unit}</strong>${escapeHtml(ptsText)}</span>`;
+  };
+
+  const scoreLabel =
+    c.manual_assessment_required
+      ? "Manual Assessment Required"
+      : c.news2_score === null || c.news2_score === undefined
+      ? "Not scored"
+      : `NEWS2 Score: ${c.news2_score}`;
+
+  const bannerCls =
+    c.final_severity === "high"
+      ? "alert-error"
+      : c.final_severity === "medium"
+      ? "alert-warn"
+      : "alert-ok";
+
+  const raiseOptions = [];
+  if (c.final_severity === "low") {
+    raiseOptions.push('<option value="medium">Raise to MEDIUM</option>');
+    raiseOptions.push('<option value="high">Raise to HIGH</option>');
+  } else if (c.final_severity === "medium") {
+    raiseOptions.push('<option value="high">Raise to HIGH</option>');
+  }
+
+  const overrideHtml = raiseOptions.length
+    ? `
+      <form id="raiseSeverityForm" data-case-id="${escapeHtml(c.id)}" style="margin:14px 0;padding:14px;border:1px solid var(--border);border-radius:12px;background:var(--bg)">
+        <h3 style="margin-bottom:6px">Clinical Priority Override (Raise Only)</h3>
+        <p class="muted" style="margin-top:0">Staff can raise severity if the patient looks worse clinically. Severity can never be lowered.</p>
+        <div id="overrideMsg"></div>
+        <div class="form-grid">
+          <div class="form-row" style="margin-bottom:0">
+            <label for="raiseLevel">New Priority</label>
+            <select id="raiseLevel">${raiseOptions.join("")}</select>
+          </div>
+          <div class="form-row" style="margin-bottom:0">
+            <label for="raiseReason">Reason *</label>
+            <input id="raiseReason" type="text" required minlength="3" maxlength="240" placeholder="e.g., Rapid deterioration / severe pain">
+          </div>
+        </div>
+        <button type="submit" class="btn-sm" style="margin-top:10px" id="raiseBtn">Raise Priority</button>
+      </form>`
+    : `<p class="muted" style="margin:10px 0"><strong>Priority lock:</strong> Already at HIGH priority. Severity cannot be lowered.</p>`;
 
   box.innerHTML = `
     <div class="chips" style="margin-bottom:10px">
       <span class="chip info">${escapeHtml(c.case_code)}</span>
+      <span class="chip ${severityChipClass(c.final_severity)}">Priority: ${escapeHtml((c.final_severity || "").toUpperCase())}</span>
+      <span class="chip">${escapeHtml(scoreLabel)}</span>
       <span class="chip">Status: ${escapeHtml(c.status)}</span>
       <span class="chip">Blood: ${escapeHtml(c.blood_group)}${c.needs_blood ? " (Bleeding)" : ""}</span>
       ${c.is_pregnant ? '<span class="chip warn">Pregnant</span>' : ""}
     </div>
+
+    <div class="alert ${bannerCls}">
+      <strong>Calculated by Python NEWS2 code (not AI):</strong> ${escapeHtml(triage.summary || "")}
+      ${c.severity_override_reason ? `<br><strong>Staff raise reason:</strong> ${escapeHtml(c.severity_override_reason)}` : ""}
+    </div>
+
     <p><strong>${escapeHtml(c.patient_name)}</strong> · ${escapeHtml(c.age)} yrs · ${escapeHtml(c.sex)} · ${escapeHtml(c.injury_type)}</p>
     <p class="muted"><strong>Pickup:</strong> ${escapeHtml(c.pickup_address)} (${escapeHtml(c.pickup_lat)}, ${escapeHtml(c.pickup_lng)})</p>
     <p class="muted"><strong>Allergies:</strong> ${escapeHtml(c.allergies || "None recorded")}</p>
     ${c.injury_notes ? `<p class="muted"><strong>Notes:</strong> ${escapeHtml(c.injury_notes)}</p>` : ""}
-    <div class="chips" style="margin:10px 0 16px">
-      ${vitalChip("Breathing", c.respiratory_rate, "/min")}
-      ${vitalChip("SpO2", c.spo2, "%")}
-      ${vitalChip("Oxygen", c.on_oxygen === null ? null : c.on_oxygen ? "On O2" : "Room air")}
-      ${vitalChip("Sys BP", c.systolic_bp, " mmHg")}
-      ${vitalChip("Heart Rate", c.heart_rate, " bpm")}
-      ${vitalChip("Consciousness", c.consciousness)}
-      ${vitalChip("Temp", c.temperature_c, " °C")}
+
+    <div class="chips" style="margin:10px 0 14px">
+      ${vitalChip("Breathing", "respiratory_rate", c.respiratory_rate, "/min")}
+      ${vitalChip("SpO2", "spo2", c.spo2, "%")}
+      ${vitalChip("Oxygen", "on_oxygen", c.on_oxygen === null ? null : c.on_oxygen ? "On O2" : "Room air")}
+      ${vitalChip("Sys BP", "systolic_bp", c.systolic_bp, " mmHg")}
+      ${vitalChip("Heart Rate", "heart_rate", c.heart_rate, " bpm")}
+      ${vitalChip("Consciousness", "consciousness", c.consciousness)}
+      ${vitalChip("Temp", "temperature_c", c.temperature_c, " °C")}
     </div>
+
+    ${overrideHtml}
+
     <h3>Event Timeline</h3>
     ${
       events.length
@@ -105,6 +172,36 @@ function renderSelectedCase(detail) {
         : '<p class="muted">No timeline events yet.</p>'
     }
   `;
+
+  const raiseForm = document.getElementById("raiseSeverityForm");
+  if (raiseForm) {
+    raiseForm.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const btn = document.getElementById("raiseBtn");
+      const reason = document.getElementById("raiseReason").value.trim();
+      const newSev = document.getElementById("raiseLevel").value;
+      if (reason.length < 3) {
+        showMessage("overrideMsg", "error", "Please enter a short reason (at least 3 characters).");
+        return;
+      }
+      btn.disabled = true;
+      showMessage("overrideMsg", "info", "Raising priority...");
+      try {
+        const updated = await apiFetch(
+          `/api/cases/${encodeURIComponent(raiseForm.dataset.caseId)}/severity`,
+          {
+            method: "PATCH",
+            body: JSON.stringify({ new_severity: newSev, reason }),
+          }
+        );
+        renderSelectedCase(updated);
+        await loadCases();
+      } catch (err) {
+        showMessage("overrideMsg", "error", err.message);
+        btn.disabled = false;
+      }
+    });
+  }
 }
 
 async function openCaseDetail(caseId) {
@@ -134,6 +231,7 @@ async function loadCases() {
               <th>Case</th>
               <th>Patient (Fake)</th>
               <th>Injury</th>
+              <th>NEWS2 / Priority</th>
               <th>Blood</th>
               <th>Status</th>
               <th>Action</th>
@@ -142,15 +240,26 @@ async function loadCases() {
           <tbody>
             ${list
               .map(
-                (c) => `
+                (c) => {
+                  const scoreTxt = c.manual_assessment_required
+                    ? "Manual"
+                    : c.news2_score === null || c.news2_score === undefined
+                    ? "—"
+                    : `NEWS2 ${c.news2_score}`;
+                  return `
                 <tr>
                   <td><strong>${escapeHtml(c.case_code)}</strong></td>
                   <td>${escapeHtml(c.patient_name)} (${escapeHtml(c.age)}y)</td>
                   <td>${escapeHtml(c.injury_type)}</td>
+                  <td>
+                    <span class="chip ${severityChipClass(c.final_severity)}">${escapeHtml((c.final_severity || "").toUpperCase())}</span>
+                    <span class="muted">${escapeHtml(scoreTxt)}</span>
+                  </td>
                   <td>${escapeHtml(c.blood_group)}${c.needs_blood ? ' <span class="chip danger">Bleeding</span>' : ""}</td>
                   <td><span class="chip">${escapeHtml(c.status)}</span></td>
                   <td><button type="button" class="btn-secondary btn-sm" data-view-case="${escapeHtml(c.id)}">View</button></td>
-                </tr>`
+                </tr>`;
+                }
               )
               .join("")}
           </tbody>

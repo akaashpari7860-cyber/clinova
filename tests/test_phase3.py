@@ -76,15 +76,15 @@ def test_ambulance_creates_case_and_starts_event_timeline(client: TestClient) ->
     assert case["case_code"].startswith("CLN-")
     assert case["patient_name"] == "Arun Prasad (Fake)"
     assert case["status"] == "created"
-    assert len(body["events"]) == 1
-    assert body["events"][0]["step_name"] == "INTAKE"
-    assert body["events"][0]["status"] == "ok"
+    assert len(body["events"]) >= 2
+    intake_ev = next(e for e in body["events"] if e["step_name"] == "INTAKE")
+    assert intake_ev["status"] == "ok"
 
     # Detail endpoint returns the case + timeline
     detail = client.get(f"/api/cases/{case['id']}", headers=amb_h)
     assert detail.status_code == 200
     assert detail.json()["case"]["id"] == case["id"]
-    assert len(detail.json()["events"]) == 1
+    assert len(detail.json()["events"]) >= 2
 
 
 def test_missing_vitals_allowed_and_logged_as_warning(client: TestClient) -> None:
@@ -95,8 +95,7 @@ def test_missing_vitals_allowed_and_logged_as_warning(client: TestClient) -> Non
         json=valid_payload(respiratory_rate=None, spo2=None, temperature_c=None),
     )
     assert r.status_code == 201
-    ev = r.json()["events"][0]
-    assert ev["step_name"] == "INTAKE"
+    ev = next(e for e in r.json()["events"] if e["step_name"] == "INTAKE")
     assert ev["status"] == "warn"
     assert "Missing vitals" in ev["message"]
 

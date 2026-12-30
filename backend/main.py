@@ -25,6 +25,7 @@ from backend.schemas import (
     HospitalCreateRequest,
     LinkPatientRequest,
     LoginRequest,
+    SeverityOverrideRequest,
     SignupRequest,
     UpdateUserRoleRequest,
 )
@@ -196,6 +197,19 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         store: DataStore = Depends(get_store),
     ) -> dict[str, Any]:
         return store.get_case_detail(case_id, ctx.user, ctx.token)
+
+    @app.patch("/api/cases/{case_id}/severity")
+    def raise_case_severity(
+        case_id: str,
+        body: SeverityOverrideRequest,
+        ctx: AuthContext = Depends(
+            require_roles("ambulance", "doctor", "hospital_admin", "super_admin")
+        ),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        return store.raise_case_severity(
+            case_id, body.new_severity, body.reason, ctx.user, ctx.token
+        )
 
     # -------------------- Admin & Patient Linking --------------------
     @app.get("/api/admin/users")

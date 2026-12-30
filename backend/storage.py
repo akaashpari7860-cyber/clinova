@@ -22,6 +22,7 @@ import httpx
 from fastapi import HTTPException
 
 from backend.config import Settings
+from backend.news2 import calculate_news2, can_raise_severity
 
 
 def utc_now_iso() -> str:
@@ -97,6 +98,11 @@ class DataStore:
         raise NotImplementedError
 
     def get_case_detail(self, case_id: str, user: dict[str, Any], token: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def raise_case_severity(
+        self, case_id: str, new_severity: str, reason: str, user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
         raise NotImplementedError
 
     def link_patient_to_case(
@@ -464,12 +470,25 @@ class SupabaseStore(DataStore):
 
     def create_case(self, payload: dict[str, Any], user: dict[str, Any], token: str) -> dict[str, Any]:
         case_code = f"CLN-{secrets.token_hex(3).upper()}"
+        triage = calculate_news2(
+            age=payload["age"],
+            is_pregnant=payload.get("is_pregnant", False),
+            respiratory_rate=payload.get("respiratory_rate"),
+            spo2=payload.get("spo2"),
+            on_oxygen=payload.get("on_oxygen"),
+            systolic_bp=payload.get("systolic_bp"),
+            heart_rate=payload.get("heart_rate"),
+            consciousness=payload.get("consciousness"),
+            temperature_c=payload.get("temperature_c"),
+        )
         record = {
             **payload,
             "case_code": case_code,
             "created_by": user["id"],
-            "calculated_severity": "pending",
-            "final_severity": "pending",
+            "news2_score": triage["news2_score"],
+            "calculated_severity": triage["calculated_severity"],
+            "final_severity": triage["calculated_severity"],
+            "manual_assessment_required": triage["manual_assessment_required"],
             "status": "created",
         }
         with httpx.Client(timeout=self.timeout) as client:
@@ -481,38 +500,46 @@ class SupabaseStore(DataStore):
             rows = self._handle_response(resp, "Could not create emergency case.")
             created = rows[0]
 
-            vitals_fields = (
-                "respiratory_rate",
-                "spo2",
-                "on_oxygen",
-                "systolic_bp",
-                "heart_rate",
-                "consciousness",
-                "temperature_c",
-            )
-            missing = [f for f in vitals_fields if created.get(f) is None]
+            missing = triage["missing_vitals"]
             vitals_note = (
                 "All 7 NEWS2 vitals recorded."
                 if not missing
                 else f"Missing vitals ({len(missing)}/7): {', '.join(missing)}."
             )
+            triage_status = (
+                "error"
+                if triage["calculated_severity"] == "high"
+                else "warn"
+                if triage["calculated_severity"] == "medium"
+                else "ok"
+            )
             ev_resp = client.post(
                 f"{self.url}/rest/v1/case_events",
                 headers=self._user_headers(token, prefer="return=representation"),
-                json={
-                    "case_id": created["id"],
-                    "hospital_id": None,
-                    "step_name": "INTAKE",
-                    "status": "warn" if missing else "ok",
-                    "message": (
-                        f"Ambulance intake created for {created['patient_name']} "
-                        f"({created['injury_type']}). {vitals_note}"
-                    ),
-                    "actor_id": user["id"],
-                },
+                json=[
+                    {
+                        "case_id": created["id"],
+                        "hospital_id": None,
+                        "step_name": "INTAKE",
+                        "status": "warn" if missing else "ok",
+                        "message": (
+                            f"Ambulance intake created for {created['patient_name']} "
+                            f"({created['injury_type']}). {vitals_note}"
+                        ),
+                        "actor_id": user["id"],
+                    },
+                    {
+                        "case_id": created["id"],
+                        "hospital_id": None,
+                        "step_name": "TRIAGE",
+                        "status": triage_status,
+                        "message": triage["summary"],
+                        "actor_id": user["id"],
+                    },
+                ],
             )
             events = self._handle_response(ev_resp, "Case created but timeline log failed.")
-            return {"case": created, "events": events}
+            return {"case": created, "triage": triage, "events": events}
 
     def get_case_detail(self, case_id: str, user: dict[str, Any], token: str) -> dict[str, Any]:
         with httpx.Client(timeout=self.timeout) as client:
@@ -524,13 +551,66 @@ class SupabaseStore(DataStore):
             rows = self._handle_response(c_resp, "Could not load case.")
             if not rows:
                 raise HTTPException(404, "Emergency case not found or access denied.")
+            case = rows[0]
             e_resp = client.get(
                 f"{self.url}/rest/v1/case_events",
                 headers=self._user_headers(token),
                 params={"case_id": f"eq.{case_id}", "order": "created_at.desc", "select": "*"},
             )
             events = self._handle_response(e_resp, "Could not load case timeline.")
-            return {"case": rows[0], "events": events}
+            triage = calculate_news2(
+                age=case["age"],
+                is_pregnant=bool(case.get("is_pregnant")),
+                respiratory_rate=case.get("respiratory_rate"),
+                spo2=case.get("spo2"),
+                on_oxygen=case.get("on_oxygen"),
+                systolic_bp=case.get("systolic_bp"),
+                heart_rate=case.get("heart_rate"),
+                consciousness=case.get("consciousness"),
+                temperature_c=float(case["temperature_c"])
+                if case.get("temperature_c") is not None
+                else None,
+            )
+            return {"case": case, "triage": triage, "events": events}
+
+    def raise_case_severity(
+        self, case_id: str, new_severity: str, reason: str, user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        detail = self.get_case_detail(case_id, user, token)
+        case = detail["case"]
+        old_sev = case.get("final_severity", "low")
+        calc_sev = case.get("calculated_severity", old_sev)
+        allowed, err_msg = can_raise_severity(old_sev, calc_sev, new_severity)
+        if not allowed:
+            raise HTTPException(400, err_msg)
+
+        with httpx.Client(timeout=self.timeout) as client:
+            upd_resp = client.patch(
+                f"{self.url}/rest/v1/emergency_cases",
+                headers=self._user_headers(token, prefer="return=representation"),
+                params={"id": f"eq.{case_id}"},
+                json={"final_severity": new_severity, "severity_override_reason": reason},
+            )
+            rows = self._handle_response(upd_resp, "Could not raise case severity.")
+            if not rows:
+                raise HTTPException(403, "You do not have permission to update this case.")
+
+            client.post(
+                f"{self.url}/rest/v1/case_events",
+                headers=self._user_headers(token),
+                json={
+                    "case_id": case_id,
+                    "hospital_id": rows[0].get("assigned_hospital_id"),
+                    "step_name": "TRIAGE_OVERRIDE",
+                    "status": "error" if new_severity == "high" else "warn",
+                    "message": (
+                        f"Severity raised from {old_sev.upper()} to {new_severity.upper()} "
+                        f"by {user.get('full_name') or user['email']}: {reason}"
+                    ),
+                    "actor_id": user["id"],
+                },
+            )
+        return self.get_case_detail(case_id, user, token)
 
     def link_patient_to_case(
         self, patient_email: str, case_id: str, user: dict[str, Any], token: str
@@ -1168,16 +1248,27 @@ class DemoStore(DataStore):
         now = utc_now_iso()
         cid = str(uuid.uuid4())
         case_code = f"CLN-{secrets.token_hex(3).upper()}"
+        triage = calculate_news2(
+            age=payload["age"],
+            is_pregnant=payload.get("is_pregnant", False),
+            respiratory_rate=payload.get("respiratory_rate"),
+            spo2=payload.get("spo2"),
+            on_oxygen=payload.get("on_oxygen"),
+            systolic_bp=payload.get("systolic_bp"),
+            heart_rate=payload.get("heart_rate"),
+            consciousness=payload.get("consciousness"),
+            temperature_c=payload.get("temperature_c"),
+        )
         record = {
             "id": cid,
             "case_code": case_code,
             "created_by": user["id"],
             "patient_user_id": None,
             **payload,
-            "news2_score": None,
-            "calculated_severity": "pending",
-            "final_severity": "pending",
-            "manual_assessment_required": False,
+            "news2_score": triage["news2_score"],
+            "calculated_severity": triage["calculated_severity"],
+            "final_severity": triage["calculated_severity"],
+            "manual_assessment_required": triage["manual_assessment_required"],
             "severity_override_reason": "",
             "assigned_hospital_id": None,
             "match_reason": "",
@@ -1191,22 +1282,20 @@ class DemoStore(DataStore):
         }
         self.state["cases"][cid] = record
 
-        vitals_fields = (
-            "respiratory_rate",
-            "spo2",
-            "on_oxygen",
-            "systolic_bp",
-            "heart_rate",
-            "consciousness",
-            "temperature_c",
-        )
-        missing = [f for f in vitals_fields if record.get(f) is None]
+        missing = triage["missing_vitals"]
         vitals_note = (
             "All 7 NEWS2 vitals recorded."
             if not missing
             else f"Missing vitals ({len(missing)}/7): {', '.join(missing)}."
         )
-        ev = {
+        triage_status = (
+            "error"
+            if triage["calculated_severity"] == "high"
+            else "warn"
+            if triage["calculated_severity"] == "medium"
+            else "ok"
+        )
+        ev_intake = {
             "id": str(uuid.uuid4()),
             "case_id": cid,
             "hospital_id": None,
@@ -1219,8 +1308,22 @@ class DemoStore(DataStore):
             "actor_id": user["id"],
             "created_at": now,
         }
-        self.state["events"].append(ev)
-        return {"case": copy.deepcopy(record), "events": [copy.deepcopy(ev)]}
+        ev_triage = {
+            "id": str(uuid.uuid4()),
+            "case_id": cid,
+            "hospital_id": None,
+            "step_name": "TRIAGE",
+            "status": triage_status,
+            "message": triage["summary"],
+            "actor_id": user["id"],
+            "created_at": now,
+        }
+        self.state["events"].extend([ev_intake, ev_triage])
+        return {
+            "case": copy.deepcopy(record),
+            "triage": triage,
+            "events": [copy.deepcopy(ev_triage), copy.deepcopy(ev_intake)],
+        }
 
     def get_case_detail(self, case_id: str, user: dict[str, Any], token: str) -> dict[str, Any]:
         visible = self.list_cases(user, token)
@@ -1229,7 +1332,51 @@ class DemoStore(DataStore):
             raise HTTPException(404, "Emergency case not found or access denied.")
         events = [copy.deepcopy(e) for e in self.state["events"] if e["case_id"] == case_id]
         events.sort(key=lambda x: x["created_at"], reverse=True)
-        return {"case": case, "events": events}
+        triage = calculate_news2(
+            age=case["age"],
+            is_pregnant=bool(case.get("is_pregnant")),
+            respiratory_rate=case.get("respiratory_rate"),
+            spo2=case.get("spo2"),
+            on_oxygen=case.get("on_oxygen"),
+            systolic_bp=case.get("systolic_bp"),
+            heart_rate=case.get("heart_rate"),
+            consciousness=case.get("consciousness"),
+            temperature_c=float(case["temperature_c"])
+            if case.get("temperature_c") is not None
+            else None,
+        )
+        return {"case": case, "triage": triage, "events": events}
+
+    def raise_case_severity(
+        self, case_id: str, new_severity: str, reason: str, user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        detail = self.get_case_detail(case_id, user, token)
+        case = self.state["cases"][detail["case"]["id"]]
+        old_sev = case.get("final_severity", "low")
+        calc_sev = case.get("calculated_severity", old_sev)
+        allowed, err_msg = can_raise_severity(old_sev, calc_sev, new_severity)
+        if not allowed:
+            raise HTTPException(400, err_msg)
+
+        case["final_severity"] = new_severity
+        case["severity_override_reason"] = reason
+        case["updated_at"] = utc_now_iso()
+        self.state["events"].append(
+            {
+                "id": str(uuid.uuid4()),
+                "case_id": case_id,
+                "hospital_id": case.get("assigned_hospital_id"),
+                "step_name": "TRIAGE_OVERRIDE",
+                "status": "error" if new_severity == "high" else "warn",
+                "message": (
+                    f"Severity raised from {old_sev.upper()} to {new_severity.upper()} "
+                    f"by {user.get('full_name') or user['email']}: {reason}"
+                ),
+                "actor_id": user["id"],
+                "created_at": utc_now_iso(),
+            }
+        )
+        return self.get_case_detail(case_id, user, token)
 
     def link_patient_to_case(
         self, patient_email: str, case_id: str, user: dict[str, Any], token: str
