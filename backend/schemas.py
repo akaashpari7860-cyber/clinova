@@ -347,3 +347,24 @@ class PatientHistoryCreateRequest(BaseModel):
         return self
 
 
+ShiftOption = Literal["Morning", "Evening", "Night", "Transfer"]
+
+
+class NurseNoteCreateRequest(BaseModel):
+    """Short nurse/staff handover note for shift or transfer."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    shift: ShiftOption = "Transfer"
+    summary: str = Field(..., min_length=3, max_length=600)
+    watch_items: str = Field(default="", max_length=400)
+
+    @model_validator(mode="after")
+    def clean_note(self) -> "NurseNoteCreateRequest":
+        self.summary = self.summary.strip()
+        self.watch_items = self.watch_items.strip()
+        if len(self.summary) < 3:
+            raise ValueError("Handover summary must be at least 3 characters.")
+        return self
+
+

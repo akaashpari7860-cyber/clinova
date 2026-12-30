@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clinova — Nurse Handover Notes</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="prototype-banner">Prototype - fake data - not for real medical use</div>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="index.html" class="brand">
+        <div class="brand-mark">+</div>
+        <div>
+          <div class="brand-title">Clinova · Nurse Handover Notes</div>
+          <small id="who">Loading account...</small>
+        </div>
+      </a>
+      <div class="nav-actions">
+        <a href="index.html" class="nav-link">Home</a>
+        <a href="dashboard.html" class="btn btn-secondary btn-sm">Dashboard</a>
+        <a href="queue.html" class="btn btn-secondary btn-sm">Queue</a>
+        <button type="button" class="btn-secondary btn-sm" id="logoutBtn">Log Out</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container" style="max-width:860px">
+    <div id="notesError"></div>
+
+    <section class="card">
+      <div class="form-row" style="margin-bottom:0">
+        <label for="caseSelect">Select Patient Case (Staff Only)</label>
+        <select id="caseSelect"></select>
+      </div>
+      <div id="caseHeader" style="margin-top:12px"></div>
+    </section>
+
+    <section class="card">
+      <h2>Add Nurse Handover Note</h2>
+      <p class="muted" style="margin-top:0">Record short shift or transfer notes so incoming staff see what to watch next.</p>
+      <div id="noteFormMsg"></div>
+      <form id="noteForm">
+        <div class="form-row">
+          <label for="noteShift">Shift / Handover Type</label>
+          <select id="noteShift">
+            <option value="Transfer">Ambulance / Ward Transfer</option>
+            <option value="Morning">Morning Shift</option>
+            <option value="Evening">Evening Shift</option>
+            <option value="Night">Night Shift</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label for="noteSummary">Current Condition / Handover Summary *</label>
+          <textarea id="noteSummary" rows="3" required minlength="3" maxlength="600" placeholder="e.g., Patient alert and stable; dressing dry; IV line patent."></textarea>
+        </div>
+        <div class="form-row">
+          <label for="noteWatch">What Incoming Staff Must Watch Next</label>
+          <textarea id="noteWatch" rows="2" maxlength="400" placeholder="e.g., Repeat BP and SpO2 in 15 min; watch for swelling."></textarea>
+        </div>
+        <button type="submit" id="saveNoteBtn">Save Handover Note</button>
+      </form>
+    </section>
+
+    <section class="card">
+      <h2>Handover Notes Log</h2>
+      <div id="notesList"><p class="muted">Loading notes...</p></div>
+    </section>
+  </main>
+
+  <script src="common.js"></script>
+  <script src="notes.js"></script>
+</body>
+</html>

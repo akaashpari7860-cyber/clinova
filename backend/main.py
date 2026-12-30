@@ -36,6 +36,7 @@ from backend.schemas import (
     LinkPatientRequest,
     LoginRequest,
     MassAccidentRequest,
+    NurseNoteCreateRequest,
     PatientHistoryCreateRequest,
     ReleaseCaseRequest,
     RequestDecisionRequest,
@@ -319,6 +320,28 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         store: DataStore = Depends(get_store),
     ) -> dict[str, Any]:
         return store.add_patient_history_entry(case_id, body.model_dump(), ctx.user, ctx.token)
+
+    # -------------------- Nurse Handover Notes (Staff Only) --------------------
+    @app.get("/api/cases/{case_id}/nurse-notes")
+    def list_nurse_notes(
+        case_id: str,
+        ctx: AuthContext = Depends(
+            require_roles("ambulance", "doctor", "hospital_admin", "super_admin")
+        ),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        return store.list_nurse_notes(case_id, ctx.user, ctx.token)
+
+    @app.post("/api/cases/{case_id}/nurse-notes", status_code=201)
+    def add_nurse_note(
+        case_id: str,
+        body: NurseNoteCreateRequest,
+        ctx: AuthContext = Depends(
+            require_roles("ambulance", "doctor", "hospital_admin", "super_admin")
+        ),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        return store.add_nurse_note(case_id, body.model_dump(), ctx.user, ctx.token)
 
     @app.patch("/api/cases/{case_id}/severity")
     def raise_case_severity(

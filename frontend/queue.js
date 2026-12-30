@@ -78,6 +78,7 @@ async function loadQueue() {
                     </td>
                     <td>
                       <div class="nav-actions" style="gap:6px">
+                        <a href="notes.html?case_id=${encodeURIComponent(c.id)}" class="btn btn-secondary btn-sm">Notes</a>
                         <a href="history.html?case_id=${encodeURIComponent(c.id)}" class="btn btn-secondary btn-sm">History</a>
                         ${
                           canArrive

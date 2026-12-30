@@ -363,6 +363,14 @@ class DataStore:
     def mark_case_arrived(self, case_id: str, user: dict[str, Any], token: str) -> dict[str, Any]:
         raise NotImplementedError
 
+    def list_nurse_notes(self, case_id: str, user: dict[str, Any], token: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def add_nurse_note(
+        self, case_id: str, payload: dict[str, Any], user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
     def link_patient_to_case(
         self, patient_email: str, case_id: str, user: dict[str, Any], token: str
     ) -> dict[str, Any]:
@@ -1968,6 +1976,58 @@ class SupabaseStore(DataStore):
             )
         return self.get_case_detail(case_id, user, token)
 
+    def list_nurse_notes(self, case_id: str, user: dict[str, Any], token: str) -> dict[str, Any]:
+        detail = self.get_case_detail(case_id, user, token)
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.get(
+                f"{self.url}/rest/v1/nurse_handover_notes",
+                headers=self._user_headers(token),
+                params={"case_id": f"eq.{case_id}", "order": "created_at.desc", "select": "*"},
+            )
+            notes = self._handle_response(
+                resp,
+                "Nurse Handover Notes table not found yet. Run sql/09_nurse_notes.sql in Supabase SQL Editor.",
+            )
+        return {
+            "case": detail["case"],
+            "allergy_info": detail["allergy_info"],
+            "notes": notes,
+        }
+
+    def add_nurse_note(
+        self, case_id: str, payload: dict[str, Any], user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        detail = self.get_case_detail(case_id, user, token)
+        case = detail["case"]
+        author_name = user.get("full_name") or user["email"]
+        with httpx.Client(timeout=self.timeout) as client:
+            resp = client.post(
+                f"{self.url}/rest/v1/nurse_handover_notes",
+                headers=self._user_headers(token, prefer="return=representation"),
+                json={
+                    "case_id": case_id,
+                    "author_id": user["id"],
+                    "author_name": author_name,
+                    "shift": payload["shift"],
+                    "summary": payload["summary"],
+                    "watch_items": payload.get("watch_items", ""),
+                },
+            )
+            self._handle_response(resp, "Could not save nurse handover note.")
+            client.post(
+                f"{self.url}/rest/v1/case_events",
+                headers=self._user_headers(token),
+                json={
+                    "case_id": case_id,
+                    "hospital_id": case.get("assigned_hospital_id"),
+                    "step_name": "NURSE_HANDOVER",
+                    "status": "info",
+                    "message": f"[{payload['shift']} shift] Handover note added by {author_name}.",
+                    "actor_id": user["id"],
+                },
+            )
+        return self.list_nurse_notes(case_id, user, token)
+
 
 # =====================================================================
 # 2. Local Demo / Test Store (Exact mirror of Chennai seed + RLS rules)
@@ -2348,6 +2408,29 @@ def _seed_demo_state() -> dict[str, Any]:
         },
     ]
 
+    nurse_notes = [
+        {
+            "id": "66666666-6666-4666-8666-666666666101",
+            "case_id": "33333333-3333-4333-8333-333333333101",
+            "author_id": None,
+            "author_name": "Nurse Priya (Fake Demo)",
+            "shift": "Transfer",
+            "summary": "Patient stable on stretcher, bleeding dressing dry and intact during transfer.",
+            "watch_items": "Re-check SpO2 and BP immediately on ER arrival; Penicillin allergy band placed.",
+            "created_at": now,
+        },
+        {
+            "id": "66666666-6666-4666-8666-666666666201",
+            "case_id": "33333333-3333-4333-8333-333333333102",
+            "author_id": None,
+            "author_name": "Nurse Kavitha (Fake Demo)",
+            "shift": "Morning",
+            "summary": "Patient calm and alert in cardiac observation bay.",
+            "watch_items": "Repeat ECG and vitals check at shift handover.",
+            "created_at": now,
+        },
+    ]
+
     return {
         "hospitals": hospitals,
         "beds": beds,
@@ -2356,6 +2439,7 @@ def _seed_demo_state() -> dict[str, Any]:
         "equipment": equipment,
         "cases": cases,
         "history": history_entries,
+        "nurse_notes": nurse_notes,
         "requests": {},
         "events": events,
         "users": users,
@@ -3868,3 +3952,51 @@ class DemoStore(DataStore):
                 }
             )
         return self.get_case_detail(case_id, user, token)
+
+    def list_nurse_notes(self, case_id: str, user: dict[str, Any], token: str) -> dict[str, Any]:
+        detail = self.get_case_detail(case_id, user, token)
+        notes = [
+            copy.deepcopy(n)
+            for n in self.state["nurse_notes"]
+            if n["case_id"] == case_id
+        ]
+        notes.sort(key=lambda x: x["created_at"], reverse=True)
+        return {
+            "case": detail["case"],
+            "allergy_info": detail["allergy_info"],
+            "notes": notes,
+        }
+
+    def add_nurse_note(
+        self, case_id: str, payload: dict[str, Any], user: dict[str, Any], token: str
+    ) -> dict[str, Any]:
+        detail = self.get_case_detail(case_id, user, token)
+        case = detail["case"]
+        author_name = user.get("full_name") or user["email"]
+        now_iso = utc_now_iso()
+        with self._tx_lock:
+            self.state["nurse_notes"].append(
+                {
+                    "id": str(uuid.uuid4()),
+                    "case_id": case_id,
+                    "author_id": user["id"],
+                    "author_name": author_name,
+                    "shift": payload["shift"],
+                    "summary": payload["summary"],
+                    "watch_items": payload.get("watch_items", ""),
+                    "created_at": now_iso,
+                }
+            )
+            self.state["events"].append(
+                {
+                    "id": str(uuid.uuid4()),
+                    "case_id": case_id,
+                    "hospital_id": case.get("assigned_hospital_id"),
+                    "step_name": "NURSE_HANDOVER",
+                    "status": "info",
+                    "message": f"[{payload['shift']} shift] Handover note added by {author_name}.",
+                    "actor_id": user["id"],
+                    "created_at": now_iso,
+                }
+            )
+        return self.list_nurse_notes(case_id, user, token)
