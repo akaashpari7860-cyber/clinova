@@ -21,6 +21,12 @@ Clinova is a student prototype for coordinating ambulances and hospitals in Chen
 - **Phase 14 (Complete):** **Discharge Summary** (`/discharge.html`) that records outcome, care summary, and follow-up instructions, closes the case, **automatically frees the booked bed and reserved resources**, and displays the summary in the Patient's My Care portal.
 - **Phase 15 (Complete):** **Low Blood & Medicine Stock Alerts** (`/stock.html` + Dashboard alert banner) flagging out-of-stock (0 units) and low blood (&le; 2 units) or low emergency medicine supplies (&le; minimum threshold), with role-scoped restock controls for Hospital Admins (own hospital) and Super Admins.
 - **Phase 16 (Complete):** **Safety, Audit Log & Full Tests** — records views and changes to `audit_logs` with an Admin Console Audit Log viewer, adds sliding-window rate limiting (`429` + `Retry-After`), friendly error handlers, live `"Last updated"` times, a Manual Fallback (108) guide, and a comprehensive regression test suite covering NEWS2 boundaries, all 9 blood groups, double-booking concurrency, and all 5 roles.
+- **Phase 17 (Complete):** **Deploy on Render Free & Docs** — adds `render.yaml` free-tier Blueprint, step-by-step live demo script (`docs/DEMO_SCRIPT.md`), simple architecture guide (`docs/HOW_IT_WORKS.md`), and honest limitations & real-world requirements guide (`docs/LIMITATIONS_AND_REAL_USE.md`).
+
+## Documentation
+- [Live Demo Script](docs/DEMO_SCRIPT.md) — 5-minute presentation walkthrough (accident arrives → hospital picked → hospital full → auto re-route → doctor accepts)
+- [How Clinova Works](docs/HOW_IT_WORKS.md) — plain-English overview of architecture, NEWS2, blood matching, atomic booking, and roles
+- [Limitations & What Is Needed Before Real Use](docs/LIMITATIONS_AND_REAL_USE.md) — honest prototype limits and clinical/legal/security checklist
 
 ## Planned Order
 1. Setup, SQL + RLS, Chennai seed, Login, Capacity Dashboard, Patient Portal *(Done)*
@@ -39,7 +45,7 @@ Clinova is a student prototype for coordinating ambulances and hospitals in Chen
 14. Discharge Summary (frees the bed) *(Done)*
 15. Low Blood & Medicine Stock Alerts *(Done)*
 16. Safety, Audit Log & Full Tests *(Done)*
-17. Deploy on Render Free & Docs
+17. Deploy on Render Free & Docs *(Done)*
 
 ## Tech Stack (100% Free Tier)
 - **Backend:** Python + FastAPI
@@ -95,3 +101,19 @@ Demo password for all fake demo buttons on `/login.html`: `DemoPass123!`.
 ```powershell
 .\.venv\Scripts\pytest.exe -v
 ```
+
+## Deploy Free on Render (No Credit Card Needed for Free Web Service)
+1. Make sure all your SQL files (`01` through `11` + `04_bootstrap_super_admin.sql`) have already run in your free Supabase project.
+2. Push your latest Clinova code to your private GitHub repo (`.env` is ignored by `.gitignore` and never pushed).
+3. Go to **https://render.com** and sign in with your GitHub account.
+4. Click **New +** → **Blueprint** (or **Web Service**) and select your private `clinova` repository.
+   - Render automatically reads `render.yaml` (`plan: free`, `pip install -r requirements.txt`, `uvicorn backend.main:app --host 0.0.0.0 --port $PORT`, health check `/api/health`).
+5. In Render's **Environment** settings, paste your own keys (never share them in chat):
+   - `SUPABASE_URL`
+   - `SUPABASE_ANON_KEY`
+   - `SUPABASE_SERVICE_ROLE_KEY`
+   - `GEMINI_API_KEY` *(optional — if blank, Clinova safely uses the plain handover template)*
+   - Keep `APP_ENV=production`, `CLINOVA_DEMO_MODE=false`, `GEMINI_MODEL=gemini-3.5-flash-lite`, `OSRM_BASE_URL=https://router.project-osrm.org`.
+6. Click **Create Web Service** / **Apply**. Wait 2–3 minutes for the build to finish.
+7. Open `https://<your-service>.onrender.com/api/health` to confirm `{"status": "ok", "mode": "supabase"}`, then open `https://<your-service>.onrender.com/` to test the live site.
+   - *Note:* Render's free tier sleeps after ~15 minutes of inactivity and takes ~30–50 seconds to wake up on the first visit. Open it 1 minute before any demo.
