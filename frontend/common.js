@@ -34,7 +34,7 @@ function homeForRole(role) {
 
 function logout() {
   clearSession();
-  window.location.href = "index.html";
+  window.location.href = "login.html";
 }
 
 function formatDateTime(iso) {
@@ -80,7 +80,9 @@ async function apiFetch(path, options = {}) {
 
   if (resp.status === 401 && !path.startsWith("/api/auth/login")) {
     clearSession();
-    window.location.href = "index.html";
+    if (!window.location.pathname.endsWith("/index.html") && window.location.pathname !== "/") {
+      window.location.href = "login.html";
+    }
     throw new Error("Session expired. Please log in again.");
   }
 
@@ -100,7 +102,7 @@ async function apiFetch(path, options = {}) {
 
 async function requireAuth(allowedRoles) {
   if (!getToken()) {
-    window.location.href = "index.html";
+    window.location.href = "login.html";
     return null;
   }
   try {
@@ -113,7 +115,7 @@ async function requireAuth(allowedRoles) {
     return user;
   } catch (_) {
     clearSession();
-    window.location.href = "index.html";
+    window.location.href = "login.html";
     return null;
   }
 }

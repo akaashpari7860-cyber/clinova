@@ -3,191 +3,238 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Clinova — Sign In</title>
+  <title>Clinova — Emergency &amp; Trauma Coordination Prototype</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <div class="prototype-banner">Prototype - fake data - not for real medical use</div>
 
   <header class="topbar">
-    <div class="brand">
-      <div class="brand-mark">+</div>
-      <div>
-        <h1>Clinova</h1>
-        <small>Emergency &amp; Trauma Coordination · Chennai Prototype</small>
-      </div>
+    <div class="topbar-inner">
+      <a href="index.html" class="brand">
+        <div class="brand-mark">+</div>
+        <div>
+          <div class="brand-title">Clinova</div>
+          <small>Chennai Emergency Prototype</small>
+        </div>
+      </a>
+
+      <nav class="nav-links" aria-label="Main navigation">
+        <a href="#how-it-works" class="nav-link">How It Works</a>
+        <a href="#roles" class="nav-link">Roles</a>
+        <a href="login.html" class="btn btn-secondary btn-sm" id="navSignIn">Sign In</a>
+        <a href="login.html?tab=signup" class="btn btn-sm" id="navSignUp">Patient Sign Up</a>
+        <a href="dashboard.html" class="btn btn-sm hidden" id="navOpenApp">Open App</a>
+      </nav>
     </div>
-    <span class="chip info" id="modeBadge">Checking server...</span>
   </header>
 
-  <main class="container-narrow">
-    <div id="setupNotice"></div>
-
-    <section class="card">
-      <div class="tabs">
-        <button type="button" class="tab-btn active" id="tabLogin">Sign In</button>
-        <button type="button" class="tab-btn" id="tabSignup">Patient Sign Up</button>
+  <section class="hero">
+    <div class="hero-inner">
+      <div>
+        <div class="hero-pill">Student Prototype · Chennai Fake Data</div>
+        <h1>Faster hospital matching for <span>emergency care</span>.</h1>
+        <p class="hero-lead">
+          Clinova coordinates ambulance teams and Chennai hospitals in one clear workspace—checking beds, compatible blood, and on-duty specialists before the ambulance arrives.
+        </p>
+        <div class="hero-cta">
+          <a href="login.html" class="btn" id="heroPrimaryBtn">Sign In to Workspace</a>
+          <a href="login.html?tab=signup" class="btn btn-secondary" id="heroSecondaryBtn">Create Patient Account</a>
+        </div>
+        <p class="hero-note">
+          Built strictly for learning and demonstration with fake Chennai hospital data.
+        </p>
       </div>
 
-      <div id="authMsg"></div>
+      <!-- Original 3D-style isometric SVG graphic created specifically for Clinova -->
+      <div class="hero-art-wrap" aria-hidden="true">
+        <svg class="hero-art" viewBox="0 0 480 420" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="clnBgGlow" x1="60" y1="40" x2="420" y2="380" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#dbeafe"/>
+              <stop offset="100%" stop-color="#eff6ff"/>
+            </linearGradient>
+            <linearGradient id="clnPlateTop" x1="120" y1="120" x2="360" y2="300" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#ffffff"/>
+              <stop offset="100%" stop-color="#dbeafe"/>
+            </linearGradient>
+            <linearGradient id="clnPlateSide" x1="120" y1="260" x2="360" y2="340" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#93c5fd"/>
+              <stop offset="100%" stop-color="#3b82f6"/>
+            </linearGradient>
+            <linearGradient id="clnBlue3D" x1="190" y1="70" x2="295" y2="215" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#3b82f6"/>
+              <stop offset="100%" stop-color="#1d4ed8"/>
+            </linearGradient>
+            <linearGradient id="clnCardGlass" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#ffffff" stop-opacity="0.96"/>
+              <stop offset="100%" stop-color="#eff6ff" stop-opacity="0.92"/>
+            </linearGradient>
+          </defs>
 
-      <form id="loginForm">
-        <div class="form-row">
-          <label for="loginEmail">Email</label>
-          <input id="loginEmail" type="email" required autocomplete="email" placeholder="you@example.com">
-        </div>
-        <div class="form-row">
-          <label for="loginPassword">Password</label>
-          <input id="loginPassword" type="password" required autocomplete="current-password" placeholder="Enter your password">
-        </div>
-        <button type="submit" id="loginBtn" style="width:100%">Sign In</button>
-      </form>
+          <!-- Soft ambient backdrop orb -->
+          <circle cx="245" cy="210" r="172" fill="url(#clnBgGlow)"/>
+          <circle class="pulse-ring" cx="245" cy="210" r="138" stroke="#93c5fd" stroke-width="1.5" stroke-dasharray="6 8"/>
 
-      <form id="signupForm" class="hidden">
-        <div class="alert alert-info">
-          Public sign-up creates a <strong>Patient</strong> account only. Staff accounts are created by a Super Admin.
-        </div>
-        <div class="form-row">
-          <label for="signupName">Full Name</label>
-          <input id="signupName" type="text" required placeholder="e.g., Arjun Kumar (Fake)">
-        </div>
-        <div class="form-row">
-          <label for="signupEmail">Email</label>
-          <input id="signupEmail" type="email" required autocomplete="email" placeholder="patient@example.com">
-        </div>
-        <div class="form-row">
-          <label for="signupPassword">Password (at least 6 characters)</label>
-          <input id="signupPassword" type="password" required minlength="6" autocomplete="new-password" placeholder="Choose a password">
-        </div>
-        <button type="submit" id="signupBtn" style="width:100%">Create Patient Account</button>
-      </form>
-    </section>
+          <!-- Isometric 3D Base Platform -->
+          <path d="M90 250 L240 168 L390 250 L240 332 Z" fill="url(#clnPlateTop)" stroke="#bfdbfe" stroke-width="2"/>
+          <path d="M90 250 L240 332 L240 350 L90 268 Z" fill="#bfdbfe"/>
+          <path d="M390 250 L240 332 L240 350 L390 268 Z" fill="url(#clnPlateSide)"/>
 
-    <section class="card hidden" id="demoBox">
-      <h3>Local Demo Accounts (Fake Data Only)</h3>
-      <p class="muted">Click any button to fill the form with a fake demo login (password: <code>DemoPass123!</code>).</p>
-      <div class="chips" style="margin-top:10px">
-        <button type="button" class="btn-secondary btn-sm" data-demo="superadmin@clinova.demo">Super Admin</button>
-        <button type="button" class="btn-secondary btn-sm" data-demo="hospadmin@clinova.demo">Hospital Admin</button>
-        <button type="button" class="btn-secondary btn-sm" data-demo="doctor@clinova.demo">Doctor</button>
-        <button type="button" class="btn-secondary btn-sm" data-demo="ambulance@clinova.demo">Ambulance</button>
-        <button type="button" class="btn-secondary btn-sm" data-demo="patient@clinova.demo">Patient</button>
+          <!-- Soft routing tracks on the 3D platform -->
+          <path d="M165 245 Q215 220 240 235 T315 235" stroke="#2563eb" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="6 6"/>
+          <circle cx="165" cy="245" r="7" fill="#1d4ed8"/>
+          <circle cx="315" cy="235" r="7" fill="#1d4ed8"/>
+          <circle cx="240" cy="278" r="6" fill="#3b82f6"/>
+          <path d="M240 235 L240 278" stroke="#60a5fa" stroke-width="2.5" stroke-linecap="round"/>
+
+          <!-- Central floating 3D Blue Medical Shield / Cross Block -->
+          <g class="float-slow">
+            <rect x="184" y="92" width="112" height="112" rx="28" fill="url(#clnBlue3D)"/>
+            <rect x="184" y="92" width="112" height="112" rx="28" stroke="#93c5fd" stroke-opacity="0.5" stroke-width="2"/>
+            <!-- Crisp white medical cross -->
+            <rect x="228" y="118" width="24" height="60" rx="7" fill="#ffffff"/>
+            <rect x="210" y="136" width="60" height="24" rx="7" fill="#ffffff"/>
+          </g>
+
+          <!-- Floating mini UI chip: ICU & Bed Check -->
+          <g class="float-delayed">
+            <rect x="34" y="112" width="128" height="60" rx="14" fill="url(#clnCardGlass)" stroke="#bfdbfe" stroke-width="1.5"/>
+            <rect x="48" y="128" width="42" height="8" rx="4" fill="#1d4ed8"/>
+            <rect x="48" y="144" width="94" height="7" rx="3.5" fill="#cbd5e1"/>
+            <rect x="48" y="156" width="66" height="6" rx="3" fill="#93c5fd"/>
+          </g>
+
+          <!-- Floating mini UI chip: Blood & Specialist Check -->
+          <g class="float-slow">
+            <rect x="318" y="136" width="132" height="64" rx="14" fill="url(#clnCardGlass)" stroke="#bfdbfe" stroke-width="1.5"/>
+            <circle cx="338" cy="158" r="8" fill="#1d4ed8"/>
+            <rect x="354" y="154" width="76" height="8" rx="4" fill="#0f172a" fill-opacity="0.8"/>
+            <rect x="330" y="176" width="104" height="7" rx="3.5" fill="#93c5fd"/>
+          </g>
+
+          <!-- Floating mini UI chip: Live Route -->
+          <g class="float-delayed">
+            <rect x="160" y="294" width="160" height="46" rx="23" fill="#ffffff" stroke="#bfdbfe" stroke-width="1.5"/>
+            <circle cx="185" cy="317" r="7" fill="#2563eb"/>
+            <rect x="202" y="313" width="98" height="8" rx="4" fill="#1e293b" fill-opacity="0.8"/>
+          </g>
+        </svg>
       </div>
-    </section>
-  </main>
+    </div>
+  </section>
+
+  <section class="section section-alt" id="how-it-works">
+    <div class="section-inner">
+      <div class="section-head">
+        <div class="section-kicker">How Clinova Works</div>
+        <h2>Clear checks from pickup to hospital handover</h2>
+        <p class="muted" style="font-size:15px">
+          Every critical check—severity scoring, bed availability, blood compatibility, and doctor confirmation—is handled by transparent code, not guesswork.
+        </p>
+      </div>
+
+      <div class="feature-grid">
+        <article class="feature-card">
+          <div class="feature-icon">1</div>
+          <h3>Live Hospital Capacity</h3>
+          <p>Hospital admins update real-time counts for ICU beds, trauma beds, operating rooms, ventilators, blood units, and on-duty specialists.</p>
+        </article>
+
+        <article class="feature-card">
+          <div class="feature-icon">2</div>
+          <h3>Code-Based Triage &amp; Match</h3>
+          <p>NEWS2 severity and safe red-cell blood compatibility are calculated strictly in code, ranking qualifying hospitals by travel time and capacity.</p>
+        </article>
+
+        <article class="feature-card">
+          <div class="feature-icon">3</div>
+          <h3>Single-Step Reservation</h3>
+          <p>Doctors see only their own hospital's requests and confirm bed, blood, and specialist reservations in one transaction to prevent double booking.</p>
+        </article>
+
+        <article class="feature-card">
+          <div class="feature-icon">4</div>
+          <h3>Patient Care Timeline</h3>
+          <p>Admins can link a patient login to their record so the patient can follow their own care timeline securely without seeing anyone else's data.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="roles">
+    <div class="section-inner">
+      <div class="section-head">
+        <div class="section-kicker">Role-Based Access</div>
+        <h2>Each person sees only what they need</h2>
+        <p class="muted" style="font-size:15px">
+          Permissions are enforced both on the FastAPI server and inside Postgres Row Level Security.
+        </p>
+      </div>
+
+      <div class="feature-grid">
+        <article class="feature-card">
+          <h3>Ambulance Staff</h3>
+          <p>Create emergency cases, enter vitals, and view the matched hospital and live status updates.</p>
+        </article>
+        <article class="feature-card">
+          <h3>Hospital Doctor</h3>
+          <p>Review requests sent only to their own hospital and accept or reject incoming cases.</p>
+        </article>
+        <article class="feature-card">
+          <h3>Hospital Admin</h3>
+          <p>Keep their own hospital's beds, operating rooms, ventilators, blood stock, doctors, and equipment up to date.</p>
+        </article>
+        <article class="feature-card">
+          <h3>Patient</h3>
+          <p>Public sign-up creates Patient accounts only. Linked patients view only their own record and care timeline.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" style="padding-top:12px">
+    <div class="section-inner">
+      <div class="cta-band">
+        <div>
+          <h2>Ready to explore the Clinova prototype?</h2>
+          <p>Sign in with a staff or demo account, or create a fake patient login to test the patient portal.</p>
+        </div>
+        <div class="nav-actions">
+          <a href="login.html" class="btn btn-white" id="ctaSignInBtn">Open Sign In</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <strong>Clinova</strong> · Student Emergency Coordination Prototype · Prototype - fake data - not for real medical use
+  </footer>
 
   <script src="common.js"></script>
   <script>
-    const tabLogin = document.getElementById("tabLogin");
-    const tabSignup = document.getElementById("tabSignup");
-    const loginForm = document.getElementById("loginForm");
-    const signupForm = document.getElementById("signupForm");
-
-    function switchTab(mode) {
-      showMessage("authMsg", "", "");
-      if (mode === "login") {
-        tabLogin.classList.add("active");
-        tabSignup.classList.remove("active");
-        loginForm.classList.remove("hidden");
-        signupForm.classList.add("hidden");
-      } else {
-        tabSignup.classList.add("active");
-        tabLogin.classList.remove("active");
-        signupForm.classList.remove("hidden");
-        loginForm.classList.add("hidden");
-      }
-    }
-
-    tabLogin.addEventListener("click", () => switchTab("login"));
-    tabSignup.addEventListener("click", () => switchTab("signup"));
-
-    loginForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const btn = document.getElementById("loginBtn");
-      btn.disabled = true;
-      showMessage("authMsg", "info", "Signing in...");
-      try {
-        const res = await apiFetch("/api/auth/login", {
-          method: "POST",
-          body: JSON.stringify({
-            email: document.getElementById("loginEmail").value.trim(),
-            password: document.getElementById("loginPassword").value,
-          }),
-        });
-        saveSession(res.access_token, res.user);
-        window.location.href = homeForRole(res.user.role);
-      } catch (err) {
-        showMessage("authMsg", "error", err.message);
-      } finally {
-        btn.disabled = false;
-      }
-    });
-
-    signupForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const btn = document.getElementById("signupBtn");
-      btn.disabled = true;
-      showMessage("authMsg", "info", "Creating patient account...");
-      try {
-        const res = await apiFetch("/api/auth/signup", {
-          method: "POST",
-          body: JSON.stringify({
-            full_name: document.getElementById("signupName").value.trim(),
-            email: document.getElementById("signupEmail").value.trim(),
-            password: document.getElementById("signupPassword").value,
-          }),
-        });
-        if (res.requires_email_confirmation) {
-          showMessage("authMsg", "ok", res.message);
-          switchTab("login");
-        } else {
-          saveSession(res.access_token, res.user);
-          window.location.href = homeForRole(res.user.role);
-        }
-      } catch (err) {
-        showMessage("authMsg", "error", err.message);
-      } finally {
-        btn.disabled = false;
-      }
-    });
-
-    document.querySelectorAll("[data-demo]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        switchTab("login");
-        document.getElementById("loginEmail").value = btn.dataset.demo;
-        document.getElementById("loginPassword").value = "DemoPass123!";
-      });
-    });
-
     (async () => {
+      if (!getToken()) return;
       try {
-        const cfg = await apiFetch("/api/config");
-        const badge = document.getElementById("modeBadge");
-        if (cfg.mode === "supabase") {
-          badge.textContent = "Supabase Connected";
-          badge.className = "chip ok";
-        } else if (cfg.mode === "demo") {
-          badge.textContent = "Local Demo Mode";
-          badge.className = "chip warn";
-          document.getElementById("demoBox").classList.remove("hidden");
-        } else {
-          badge.textContent = "Setup Required";
-          badge.className = "chip danger";
-          showMessage(
-            "setupNotice",
-            "warn",
-            "Supabase is not connected yet. Copy .env.example to .env, add your free Supabase keys, and restart the server (see README.md)."
-          );
-        }
+        const me = await apiFetch("/api/auth/me");
+        const dest = homeForRole(me.role);
+        const openBtn = document.getElementById("navOpenApp");
+        openBtn.href = dest;
+        openBtn.textContent = me.role === "patient" ? "Open My Care" : "Open Dashboard";
+        openBtn.classList.remove("hidden");
+        document.getElementById("navSignIn").classList.add("hidden");
+        document.getElementById("navSignUp").classList.add("hidden");
 
-        if (cfg.ready && getToken()) {
-          const me = await apiFetch("/api/auth/me");
-          window.location.href = homeForRole(me.role);
-        }
-      } catch (err) {
-        document.getElementById("modeBadge").textContent = "Server Offline";
-        document.getElementById("modeBadge").className = "chip danger";
-        showMessage("setupNotice", "error", err.message);
+        const heroBtn = document.getElementById("heroPrimaryBtn");
+        heroBtn.href = dest;
+        heroBtn.textContent = me.role === "patient" ? "Go to My Care" : "Go to Dashboard";
+        document.getElementById("heroSecondaryBtn").classList.add("hidden");
+
+        const ctaBtn = document.getElementById("ctaSignInBtn");
+        ctaBtn.href = dest;
+        ctaBtn.textContent = me.role === "patient" ? "Open My Care" : "Open Dashboard";
+      } catch (_) {
+        clearSession();
       }
     })();
   </script>

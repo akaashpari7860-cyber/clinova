@@ -6,6 +6,26 @@ Clinova is a student prototype for coordinating ambulances and hospitals in Chen
 
 ## Current Progress
 - **Phase 1 (Complete):** Project setup, Supabase Postgres schema + Row Level Security, 5 fake Chennai hospitals seed data, role-based logins, live capacity dashboard (ICU beds, trauma beds, operating rooms, ventilators), hospital resource updates, super admin user/hospital management, and patient login linking + My Care timeline.
+- **Phase 2 (Complete):** New public home page (`/`) with light background, one strong blue accent, original 3D-style Clinova SVG graphic, responsive layout, gentle animation, and matching theme across all pages (`index.html`, `login.html`, `dashboard.html`, `admin.html`, `patient.html`).
+
+## Planned Order
+1. Setup, SQL + RLS, Chennai seed, Login, Capacity Dashboard, Patient Portal *(Done)*
+2. Public Home Page & Clean Blue Design *(Done)*
+3. Ambulance Intake Form
+4. NEWS2 Severity Score
+5. Hospital Choice & Event Timeline
+6. Request, Accept/Reject & Atomic Booking
+7. Live Re-routing & ICU Shortage ("Shadow Mode")
+8. Safe AI Handover Draft
+9. Live Map, Alerts & Mass Accident Mode
+10. Bed Map (free, booked, cleaning)
+11. Patient History Page (visits, allergies, medicines)
+12. Emergency Queue (sorted by priority)
+13. Nurse Handover Notes
+14. Discharge Summary (frees the bed)
+15. Low Blood & Medicine Stock Alerts
+16. Safety, Audit Log & Full Tests
+17. Deploy on Render Free & Docs
 
 ## Tech Stack (100% Free Tier)
 - **Backend:** Python + FastAPI
@@ -35,20 +55,21 @@ Open your Supabase project → **SQL Editor**, and run these files in order:
 1. `sql/01_schema.sql`
 2. `sql/02_rls.sql`
 3. `sql/03_seed_chennai.sql`
-4. Sign up once on the website (this creates a `patient` account), then run `sql/04_bootstrap_super_admin.sql` (with your email) to promote yourself to `super_admin`.
+4. Sign up once on `/login.html` (this creates a `patient` account), then run `sql/04_bootstrap_super_admin.sql` (with your email) to promote yourself to `super_admin`.
 
 ### 4. Start the website
 ```powershell
 .\.venv\Scripts\uvicorn.exe backend.main:app --reload --port 8000
 ```
-Open: **http://127.0.0.1:8000**
+- Public Home Page: **http://127.0.0.1:8000/**
+- Sign In / Patient Sign Up: **http://127.0.0.1:8000/login.html**
 
 ### Optional: Quick Offline Demo Mode (No Supabase Needed Yet)
 ```powershell
 $env:CLINOVA_DEMO_MODE="true"
 .\.venv\Scripts\uvicorn.exe backend.main:app --port 8000
 ```
-Demo password for all fake demo buttons on the login page: `DemoPass123!`.
+Demo password for all fake demo buttons on `/login.html`: `DemoPass123!`.
 
 ## Run Automated Tests
 ```powershell
