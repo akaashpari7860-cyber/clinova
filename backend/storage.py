@@ -22,6 +22,7 @@ from typing import Any, Optional
 import httpx
 from fastapi import HTTPException
 
+from backend.ai_handover import extract_allergy_warning, generate_handover_draft
 from backend.config import Settings
 from backend.matching import get_compatible_blood_groups, get_needed_specialty, match_hospitals
 from backend.news2 import calculate_news2, can_raise_severity
@@ -192,6 +193,18 @@ class DataStore:
         *,
         osrm_base_url: str = "https://router.project-osrm.org",
         use_osrm: bool = True,
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def generate_case_handover(
+        self,
+        case_id: str,
+        user: dict[str, Any],
+        token: str,
+        *,
+        api_key: str = "",
+        model: str = "gemini-3.5-flash-lite",
+        allow_remote: bool = True,
     ) -> dict[str, Any]:
         raise NotImplementedError
 
@@ -697,7 +710,13 @@ class SupabaseStore(DataStore):
                 if case.get("temperature_c") is not None
                 else None,
             )
-            return {"case": case, "triage": triage, "events": events, "requests": requests_rows}
+            return {
+                "case": case,
+                "triage": triage,
+                "allergy_info": extract_allergy_warning(case.get("allergies")),
+                "events": events,
+                "requests": requests_rows,
+            }
 
     def raise_case_severity(
         self, case_id: str, new_severity: str, reason: str, user: dict[str, Any], token: str
@@ -1319,6 +1338,53 @@ class SupabaseStore(DataStore):
             "rerouted_count": len(rerouted),
             "rerouted_cases": rerouted,
         }
+
+    def generate_case_handover(
+        self,
+        case_id: str,
+        user: dict[str, Any],
+        token: str,
+        *,
+        api_key: str = "",
+        model: str = "gemini-3.5-flash-lite",
+        allow_remote: bool = True,
+    ) -> dict[str, Any]:
+        detail = self.get_case_detail(case_id, user, token)
+        case = detail["case"]
+        handover = generate_handover_draft(
+            case,
+            api_key=api_key,
+            model=model,
+            allow_remote=allow_remote,
+        )
+        with httpx.Client(timeout=self.timeout) as client:
+            upd = client.patch(
+                f"{self.url}/rest/v1/emergency_cases",
+                headers=self._user_headers(token, prefer="return=representation"),
+                params={"id": f"eq.{case_id}"},
+                json={
+                    "ai_handover_draft": handover["draft"],
+                    "ai_is_fallback": handover["is_fallback"],
+                },
+            )
+            self._handle_response(upd, "Could not save handover draft.")
+            client.post(
+                f"{self.url}/rest/v1/case_events",
+                headers=self._user_headers(token),
+                json={
+                    "case_id": case_id,
+                    "hospital_id": case.get("assigned_hospital_id"),
+                    "step_name": "HANDOVER_DRAFT",
+                    "status": "info" if not handover["is_fallback"] else "warn",
+                    "message": (
+                        f"Generated handover summary ({handover['label']}; model: {handover['model_used']})."
+                    ),
+                    "actor_id": user["id"],
+                },
+            )
+        updated = self.get_case_detail(case_id, user, token)
+        updated["handover"] = handover
+        return updated
 
     def link_patient_to_case(
         self, patient_email: str, case_id: str, user: dict[str, Any], token: str
@@ -2087,7 +2153,13 @@ class DemoStore(DataStore):
             if case.get("temperature_c") is not None
             else None,
         )
-        return {"case": case, "triage": triage, "events": events, "requests": reqs}
+        return {
+            "case": case,
+            "triage": triage,
+            "allergy_info": extract_allergy_warning(case.get("allergies")),
+            "events": events,
+            "requests": reqs,
+        }
 
     def raise_case_severity(
         self, case_id: str, new_severity: str, reason: str, user: dict[str, Any], token: str
@@ -2772,6 +2844,46 @@ class DemoStore(DataStore):
             "rerouted_count": len(rerouted),
             "rerouted_cases": rerouted,
         }
+
+    def generate_case_handover(
+        self,
+        case_id: str,
+        user: dict[str, Any],
+        token: str,
+        *,
+        api_key: str = "",
+        model: str = "gemini-3.5-flash-lite",
+        allow_remote: bool = True,
+    ) -> dict[str, Any]:
+        detail = self.get_case_detail(case_id, user, token)
+        case = self.state["cases"][detail["case"]["id"]]
+        handover = generate_handover_draft(
+            case,
+            api_key=api_key,
+            model=model,
+            allow_remote=allow_remote,
+        )
+        now_iso = utc_now_iso()
+        case["ai_handover_draft"] = handover["draft"]
+        case["ai_is_fallback"] = handover["is_fallback"]
+        case["updated_at"] = now_iso
+        self.state["events"].append(
+            {
+                "id": str(uuid.uuid4()),
+                "case_id": case_id,
+                "hospital_id": case.get("assigned_hospital_id"),
+                "step_name": "HANDOVER_DRAFT",
+                "status": "info" if not handover["is_fallback"] else "warn",
+                "message": (
+                    f"Generated handover summary ({handover['label']}; model: {handover['model_used']})."
+                ),
+                "actor_id": user["id"],
+                "created_at": now_iso,
+            }
+        )
+        updated = self.get_case_detail(case_id, user, token)
+        updated["handover"] = handover
+        return updated
 
     def link_patient_to_case(
         self, patient_email: str, case_id: str, user: dict[str, Any], token: str

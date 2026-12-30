@@ -245,6 +245,23 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
             use_osrm=(cfg.app_env != "test"),
         )
 
+    @app.post("/api/cases/{case_id}/handover-draft")
+    def generate_handover(
+        case_id: str,
+        ctx: AuthContext = Depends(
+            require_roles("ambulance", "doctor", "hospital_admin", "super_admin")
+        ),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        return store.generate_case_handover(
+            case_id,
+            ctx.user,
+            ctx.token,
+            api_key=cfg.gemini_api_key,
+            model=cfg.gemini_model,
+            allow_remote=(cfg.app_env != "test"),
+        )
+
     @app.patch("/api/cases/{case_id}/severity")
     def raise_case_severity(
         case_id: str,

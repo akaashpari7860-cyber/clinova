@@ -178,6 +178,35 @@ function renderSelectedCase(detail) {
     }
   }
 
+  const allergyInfo = detail.allergy_info || { has_allergy: false, allergy_warning: "", stored_allergies: c.allergies || "None recorded" };
+  const allergyHtml = allergyInfo.has_allergy
+    ? `<div class="alert alert-error" style="border:1.5px solid var(--danger)"><strong>⚠ ${escapeHtml(allergyInfo.allergy_warning)}</strong></div>`
+    : "";
+
+  const handoverText = c.ai_handover_draft || "";
+  const handoverBadge = c.ai_is_fallback
+    ? '<span class="chip warn">Plain template (AI fallback) — not a diagnosis</span>'
+    : '<span class="chip info">AI draft, not a diagnosis</span>';
+  const handoverHtml = `
+    <div style="margin:14px 0;padding:14px;border:1px solid var(--border);border-radius:12px;background:var(--bg)">
+      <div class="hospital-header" style="margin-bottom:8px">
+        <div>
+          <h3 style="margin:0">Handover Draft</h3>
+          <div class="muted">Injury &amp; vitals only · No names or phone numbers sent to AI · No medicines or doses.</div>
+        </div>
+        <button type="button" class="btn-sm" id="genHandoverBtn" data-case-id="${escapeHtml(c.id)}">
+          ${handoverText ? "Regenerate Draft" : "Generate AI Draft"}
+        </button>
+      </div>
+      <div id="handoverMsg"></div>
+      ${
+        handoverText
+          ? `<div style="margin-bottom:8px">${handoverBadge}</div>
+             <pre style="white-space:pre-wrap;font-family:inherit;font-size:13px;margin:0;padding:12px;background:#fff;border:1px solid var(--border);border-radius:10px">${escapeHtml(handoverText)}</pre>`
+          : '<p class="muted" style="margin:0">Click "Generate AI Draft" to create a short handover draft (falls back to a plain template if AI is unavailable).</p>'
+      }
+    </div>`;
+
   box.innerHTML = `
     <div class="chips" style="margin-bottom:10px">
       <span class="chip info">${escapeHtml(c.case_code)}</span>
@@ -188,6 +217,7 @@ function renderSelectedCase(detail) {
       ${c.is_pregnant ? '<span class="chip warn">Pregnant</span>' : ""}
     </div>
 
+    ${allergyHtml}
     ${matchBannerHtml}
     ${matchDetailsHtml}
 
@@ -220,6 +250,7 @@ function renderSelectedCase(detail) {
       ${vitalChip("Temp", "temperature_c", c.temperature_c, " °C")}
     </div>
 
+    ${handoverHtml}
     ${overrideHtml}
 
     <h3>Event Timeline</h3>
@@ -254,6 +285,26 @@ function renderSelectedCase(detail) {
         showMessage("pageMsg", "error", err.message);
         rematchBtn.disabled = false;
         rematchBtn.textContent = "Re-check Best Hospital";
+      }
+    });
+  }
+
+  const genHandoverBtn = document.getElementById("genHandoverBtn");
+  if (genHandoverBtn) {
+    genHandoverBtn.addEventListener("click", async () => {
+      genHandoverBtn.disabled = true;
+      genHandoverBtn.textContent = "Generating...";
+      showMessage("handoverMsg", "info", "Generating short handover draft (injury & vitals only)...");
+      try {
+        const updated = await apiFetch(
+          `/api/cases/${encodeURIComponent(genHandoverBtn.dataset.caseId)}/handover-draft`,
+          { method: "POST" }
+        );
+        renderSelectedCase(updated);
+      } catch (err) {
+        showMessage("handoverMsg", "error", err.message);
+        genHandoverBtn.disabled = false;
+        genHandoverBtn.textContent = "Generate AI Draft";
       }
     });
   }

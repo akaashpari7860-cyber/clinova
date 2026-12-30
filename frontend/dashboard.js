@@ -299,6 +299,7 @@ function renderCases(cases) {
             <th>Assigned Hospital</th>
             <th>Status</th>
             <th>Updated</th>
+            <th>Handover</th>
           </tr>
         </thead>
         <tbody>
@@ -324,6 +325,7 @@ function renderCases(cases) {
                   }</td>
                   <td><span class="chip">${escapeHtml(c.status)}</span></td>
                   <td class="muted">${escapeHtml(formatDateTime(c.updated_at))}</td>
+                  <td><button type="button" class="btn-secondary btn-sm" data-open-handover="${escapeHtml(c.id)}">Handover</button></td>
                 </tr>`;
             })
             .join("")}
@@ -661,6 +663,97 @@ document.getElementById("checkTimeoutsBtn").addEventListener("click", async () =
   } catch (err) {
     showMessage("reqActionMsg", "error", err.message);
   }
+});
+
+function renderHandoverModal(detail) {
+  const c = detail.case;
+  const allergyInfo = detail.allergy_info || {};
+  const events = detail.events || [];
+  document.getElementById("handoverModalTitle").textContent = `Handover · ${c.case_code}`;
+
+  const allergyBanner = allergyInfo.has_allergy
+    ? `<div class="alert alert-error" style="border:1.5px solid var(--danger)"><strong>⚠ ${escapeHtml(allergyInfo.allergy_warning)}</strong></div>`
+    : `<p class="muted"><strong>Allergies on file:</strong> ${escapeHtml(allergyInfo.stored_allergies || "None recorded")}</p>`;
+
+  const draftBadge = c.ai_is_fallback
+    ? '<span class="chip warn">Plain template (AI fallback) — not a diagnosis</span>'
+    : '<span class="chip info">AI draft, not a diagnosis</span>';
+
+  document.getElementById("handoverModalBody").innerHTML = `
+    ${allergyBanner}
+    <p><strong>${escapeHtml(c.patient_name)}</strong> (${escapeHtml(c.age)} yrs, ${escapeHtml(c.sex)}) · ${escapeHtml(c.injury_type)}</p>
+    <p class="muted"><strong>Priority:</strong> ${escapeHtml((c.final_severity || "").toUpperCase())} · <strong>Blood:</strong> ${escapeHtml(c.blood_group)}${c.needs_blood ? " (Bleeding)" : ""}</p>
+    <div style="margin:12px 0;padding:14px;border:1px solid var(--border);border-radius:12px;background:var(--bg)">
+      <div class="hospital-header" style="margin-bottom:8px">
+        <div>
+          <h3 style="margin:0">AI Handover Draft</h3>
+          <div class="muted">Injury &amp; vitals only · No names/phones sent to AI · No medicines/doses.</div>
+        </div>
+        <button type="button" class="btn-sm" id="modalGenDraftBtn" data-case-id="${escapeHtml(c.id)}">
+          ${c.ai_handover_draft ? "Regenerate Draft" : "Generate AI Draft"}
+        </button>
+      </div>
+      <div id="modalDraftMsg"></div>
+      ${
+        c.ai_handover_draft
+          ? `<div style="margin-bottom:8px">${draftBadge}</div>
+             <pre style="white-space:pre-wrap;font-family:inherit;font-size:13px;margin:0;padding:12px;background:#fff;border:1px solid var(--border);border-radius:10px">${escapeHtml(c.ai_handover_draft)}</pre>`
+          : '<p class="muted" style="margin:0">No draft generated yet. Click Generate AI Draft.</p>'
+      }
+    </div>
+    <h3>Event Timeline</h3>
+    ${
+      events.length
+        ? events
+            .map(
+              (ev) => `
+              <div class="timeline-item ${escapeHtml(ev.status)}">
+                <strong>${escapeHtml(ev.step_name)}</strong> — ${escapeHtml(ev.message)}
+                <div class="muted">${escapeHtml(formatDateTime(ev.created_at))}</div>
+              </div>`
+            )
+            .join("")
+        : '<p class="muted">No events recorded yet.</p>'
+    }
+  `;
+
+  const genBtn = document.getElementById("modalGenDraftBtn");
+  if (genBtn) {
+    genBtn.addEventListener("click", async () => {
+      genBtn.disabled = true;
+      genBtn.textContent = "Generating...";
+      showMessage("modalDraftMsg", "info", "Generating short handover draft...");
+      try {
+        const updated = await apiFetch(
+          `/api/cases/${encodeURIComponent(genBtn.dataset.caseId)}/handover-draft`,
+          { method: "POST" }
+        );
+        renderHandoverModal(updated);
+      } catch (err) {
+        showMessage("modalDraftMsg", "error", err.message);
+        genBtn.disabled = false;
+        genBtn.textContent = "Generate AI Draft";
+      }
+    });
+  }
+}
+
+document.getElementById("casesBox").addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-open-handover]");
+  if (!btn) return;
+  document.getElementById("handoverModal").classList.add("open");
+  document.getElementById("handoverModalBody").innerHTML = '<p class="muted">Loading case handover...</p>';
+  try {
+    const detail = await apiFetch(`/api/cases/${encodeURIComponent(btn.dataset.openHandover)}`);
+    renderHandoverModal(detail);
+  } catch (err) {
+    document.getElementById("handoverModalBody").innerHTML =
+      `<div class="alert alert-error">${escapeHtml(err.message)}</div>`;
+  }
+});
+
+document.getElementById("closeHandoverBtn").addEventListener("click", () => {
+  document.getElementById("handoverModal").classList.remove("open");
 });
 
 document.getElementById("logoutBtn").addEventListener("click", logout);
