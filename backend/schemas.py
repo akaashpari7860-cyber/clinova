@@ -301,3 +301,14 @@ class ReleaseCaseRequest(BaseModel):
     reason: str = Field(default="", max_length=240)
 
 
+class MassAccidentRequest(BaseModel):
+    """Mass Accident Mode simulation trigger (fake demo patients only)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    incident_name: str = Field(default="Kathipara Flyover Multi-Vehicle Accident (Fake)", min_length=3, max_length=160)
+    lat: float = Field(default=13.0076, ge=-90.0, le=90.0)
+    lng: float = Field(default=80.2055, ge=-180.0, le=180.0)
+    patient_count: int = Field(default=20, ge=1, le=30)
+
+

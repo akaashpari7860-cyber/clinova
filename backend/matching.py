@@ -131,6 +131,52 @@ def fetch_travel_time(
     return straight_line_travel_estimate(pickup_lat, pickup_lng, hosp_lat, hosp_lng)
 
 
+def fetch_route_geometry(
+    pickup_lat: float,
+    pickup_lng: float,
+    hosp_lat: float,
+    hosp_lng: float,
+    *,
+    osrm_base_url: str = "https://router.project-osrm.org",
+    use_osrm: bool = True,
+    timeout: float = 3.0,
+) -> dict[str, Any]:
+    """Fetch road polyline coordinates from OSRM; fall back to straight-line estimate."""
+    fallback = straight_line_travel_estimate(pickup_lat, pickup_lng, hosp_lat, hosp_lng)
+    fallback_coords = [[pickup_lat, pickup_lng], [hosp_lat, hosp_lng]]
+
+    if not use_osrm or not osrm_base_url:
+        return {**fallback, "coordinates": fallback_coords}
+
+    url = (
+        f"{osrm_base_url.rstrip('/')}/route/v1/driving/"
+        f"{pickup_lng},{pickup_lat};{hosp_lng},{hosp_lat}"
+    )
+    try:
+        with httpx.Client(timeout=timeout) as client:
+            resp = client.get(url, params={"overview": "full", "geometries": "geojson"})
+            if resp.status_code == 200:
+                data = resp.json()
+                routes = data.get("routes") or []
+                if routes and routes[0].get("geometry", {}).get("coordinates"):
+                    raw_coords = routes[0]["geometry"]["coordinates"]
+                    # GeoJSON uses [lng, lat]; Leaflet expects [lat, lng]
+                    latlngs = [[float(pt[1]), float(pt[0])] for pt in raw_coords]
+                    minutes = max(1.0, round(float(routes[0]["duration"]) / 60.0, 1))
+                    dist_km = round(float(routes[0].get("distance", 0.0)) / 1000.0, 2)
+                    return {
+                        "minutes": minutes,
+                        "distance_km": dist_km,
+                        "is_estimate": False,
+                        "label": f"{int(round(minutes))} minutes away",
+                        "coordinates": latlngs,
+                    }
+    except Exception:
+        pass
+
+    return {**fallback, "coordinates": fallback_coords}
+
+
 def match_hospitals(
     case: dict[str, Any],
     hospitals: list[dict[str, Any]],

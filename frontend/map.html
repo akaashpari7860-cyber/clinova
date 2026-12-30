@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clinova — Live Map &amp; Mass Accident Mode</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+  <style>
+    #mapCanvas {
+      width: 100%;
+      height: 440px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: var(--bg-soft);
+      z-index: 1;
+    }
+    .map-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.5fr) minmax(0, 0.9fr);
+      gap: 18px;
+      align-items: start;
+    }
+    @media (max-width: 920px) {
+      .map-grid { grid-template-columns: 1fr; }
+      #mapCanvas { height: 340px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="prototype-banner">Prototype - fake data - not for real medical use</div>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="index.html" class="brand">
+        <div class="brand-mark">+</div>
+        <div>
+          <div class="brand-title">Clinova · Live Map</div>
+          <small id="who">Loading account...</small>
+        </div>
+      </a>
+      <div class="nav-actions">
+        <a href="index.html" class="nav-link">Home</a>
+        <a href="dashboard.html" class="btn btn-secondary btn-sm">Dashboard</a>
+        <a href="ambulance.html" id="ambNavLink" class="btn btn-secondary btn-sm hidden">Ambulance</a>
+        <button type="button" class="btn-secondary btn-sm" id="refreshBtn">Refresh</button>
+        <button type="button" class="btn-secondary btn-sm" id="logoutBtn">Log Out</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="mapError"></div>
+
+    <!-- Mass Accident Mode (Ambulance & Super Admin) -->
+    <section class="card hidden" id="massAccidentCard">
+      <div class="hospital-header">
+        <div>
+          <h2>Mass Accident Mode (20 Fake Patients · Most Serious First)</h2>
+          <p class="muted" style="margin:0">
+            Spreads 20 fake Chennai accident victims across qualifying hospitals (High → Medium → Low) using live bed and blood counts.
+          </p>
+        </div>
+      </div>
+      <div id="mcMsg" style="margin-top:10px"></div>
+      <div class="form-grid" style="margin-top:10px;align-items:end">
+        <div class="form-row" style="margin-bottom:0">
+          <label for="mcPreset">Chennai Accident Scene (Fake)</label>
+          <select id="mcPreset">
+            <option value="Kathipara Flyover Multi-Vehicle Accident (Fake)|13.0076|80.2055">Kathipara Flyover, Guindy</option>
+            <option value="OMR Sholinganallur Bus Accident (Fake)|12.9010|80.2279">OMR Sholinganallur</option>
+            <option value="Anna Nagar Roundtana Pileup (Fake)|13.0850|80.2101">Anna Nagar Roundtana</option>
+            <option value="Marina Loop Rd Collision (Fake)|13.0475|80.2810">Marina Loop Road</option>
+          </select>
+        </div>
+        <div class="nav-actions">
+          <button type="button" id="triggerMcBtn">Trigger Mass Accident (20 Fake)</button>
+          <button type="button" class="btn-secondary" id="clearMcBtn">Clear Demo Batch</button>
+        </div>
+      </div>
+      <div id="mcSummary" style="margin-top:14px"></div>
+    </section>
+
+    <div class="map-grid">
+      <section class="card" style="margin-bottom:0">
+        <div class="hospital-header" style="margin-bottom:10px">
+          <div>
+            <h2 style="margin:0">Chennai Live Route Map</h2>
+            <p class="muted" style="margin:0">
+              Blue pin = Hospital · Solid blue = OSRM road route · Dashed amber = Straight-line estimate
+            </p>
+          </div>
+          <span class="chip info" id="routeStatusChip">Loading...</span>
+        </div>
+        <div id="mapFallbackBanner"></div>
+        <div id="mapCanvas"></div>
+      </section>
+
+      <div>
+        <section class="card">
+          <h2>Shadow Mode ICU Status</h2>
+          <div id="mapShadowBox"><p class="muted">Loading ICU status...</p></div>
+        </section>
+
+        <section class="card" style="margin-bottom:0">
+          <h2>Live Alerts</h2>
+          <div id="mapAlertsBox"><p class="muted">Loading alerts...</p></div>
+        </section>
+      </div>
+    </div>
+
+    <section class="card" style="margin-top:18px">
+      <h2>Active Ambulance Routes</h2>
+      <p class="muted" style="margin-top:0">Click "Show Route" on any active case to highlight its route on the map.</p>
+      <div id="routesTable"><p class="muted">Loading active routes...</p></div>
+    </section>
+  </main>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="common.js"></script>
+  <script src="map.js"></script>
+</body>
+</html>

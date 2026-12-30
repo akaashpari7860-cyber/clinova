@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 
 from backend.auth import AuthContext, ensure_hospital_scope, get_auth_context, get_store, require_roles
 from backend.config import PROTOTYPE_BANNER, Settings, load_settings
+from backend.matching import fetch_route_geometry
 from backend.schemas import (
     AmbulanceCaseCreateRequest,
     BloodGroup,
@@ -25,6 +26,7 @@ from backend.schemas import (
     HospitalCreateRequest,
     LinkPatientRequest,
     LoginRequest,
+    MassAccidentRequest,
     ReleaseCaseRequest,
     RequestDecisionRequest,
     SeverityOverrideRequest,
@@ -368,6 +370,59 @@ def create_app(settings: Settings | None = None, store_override: DataStore | Non
         store: DataStore = Depends(get_store),
     ) -> list[dict[str, Any]]:
         return store.list_alerts(ctx.user, ctx.token)
+
+    # -------------------- Live Map & Mass Accident Mode --------------------
+    @app.get("/api/map/overview")
+    def map_overview(
+        ctx: AuthContext = Depends(
+            require_roles("ambulance", "doctor", "hospital_admin", "super_admin")
+        ),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        return store.get_map_overview(ctx.user, ctx.token)
+
+    @app.get("/api/map/route")
+    def map_route(
+        from_lat: float,
+        from_lng: float,
+        to_lat: float,
+        to_lng: float,
+        ctx: AuthContext = Depends(
+            require_roles("ambulance", "doctor", "hospital_admin", "super_admin")
+        ),
+    ) -> dict[str, Any]:
+        if not (-90 <= from_lat <= 90 and -90 <= to_lat <= 90 and -180 <= from_lng <= 180 and -180 <= to_lng <= 180):
+            raise HTTPException(422, "Coordinates must be valid latitude/longitude values.")
+        return fetch_route_geometry(
+            from_lat,
+            from_lng,
+            to_lat,
+            to_lng,
+            osrm_base_url=cfg.osrm_base_url,
+            use_osrm=(cfg.app_env != "test"),
+        )
+
+    @app.post("/api/mass-accident/simulate", status_code=201)
+    def simulate_mass_accident(
+        body: MassAccidentRequest = MassAccidentRequest(),
+        ctx: AuthContext = Depends(require_roles("ambulance", "super_admin")),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        return store.run_mass_accident(
+            body.incident_name,
+            body.lat,
+            body.lng,
+            body.patient_count,
+            ctx.user,
+            ctx.token,
+        )
+
+    @app.post("/api/mass-accident/clear-demo")
+    def clear_mass_accident(
+        ctx: AuthContext = Depends(require_roles("ambulance", "super_admin")),
+        store: DataStore = Depends(get_store),
+    ) -> dict[str, Any]:
+        return store.clear_mass_accident_demo(ctx.user, ctx.token)
 
     # -------------------- Admin & Patient Linking --------------------
     @app.get("/api/admin/users")

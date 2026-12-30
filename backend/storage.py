@@ -24,6 +24,7 @@ from fastapi import HTTPException
 
 from backend.ai_handover import extract_allergy_warning, generate_handover_draft
 from backend.config import Settings
+from backend.mass_casualty import build_mass_accident_plan
 from backend.matching import get_compatible_blood_groups, get_needed_specialty, match_hospitals
 from backend.news2 import calculate_news2, can_raise_severity
 from backend.shadow_mode import ACTIVE_INCOMING_STATUSES, compute_shadow_mode
@@ -51,6 +52,72 @@ def parse_iso_dt(val: str) -> datetime:
 
 def _hash_pw(password: str, salt: str) -> str:
     return hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 100_000).hex()
+
+
+def _summarize_mass_accident(
+    incident_name: str,
+    inserted_cases: list[dict[str, Any]],
+    plan: list[dict[str, Any]],
+    hospitals: list[dict[str, Any]],
+) -> dict[str, Any]:
+    hosp_names = {h["id"]: h["name"] for h in hospitals}
+    by_sev = {"high": 0, "medium": 0, "low": 0}
+    by_hosp: dict[str, dict[str, Any]] = {}
+    assigned_count = 0
+    control_room_count = 0
+    case_summaries = []
+
+    for created, item in zip(inserted_cases, plan):
+        sev = (created.get("final_severity") or "medium").lower()
+        if sev in by_sev:
+            by_sev[sev] += 1
+        hid = created.get("assigned_hospital_id")
+        if hid:
+            assigned_count += 1
+            entry = by_hosp.setdefault(
+                hid,
+                {
+                    "hospital_id": hid,
+                    "hospital_name": hosp_names.get(hid, hid),
+                    "total": 0,
+                    "high": 0,
+                    "medium": 0,
+                    "low": 0,
+                },
+            )
+            entry["total"] += 1
+            if sev in entry:
+                entry[sev] += 1
+        else:
+            control_room_count += 1
+
+        case_summaries.append(
+            {
+                "priority_order": item["priority_order"],
+                "case_id": created["id"],
+                "case_code": created["case_code"],
+                "patient_name": created["patient_name"],
+                "injury_type": created["injury_type"],
+                "final_severity": sev,
+                "news2_score": created.get("news2_score"),
+                "manual_assessment_required": bool(created.get("manual_assessment_required")),
+                "assigned_hospital_id": hid,
+                "assigned_hospital_name": hosp_names.get(hid) if hid else None,
+                "status": created["status"],
+                "match_reason": created.get("match_reason", ""),
+            }
+        )
+
+    return {
+        "ok": True,
+        "incident_name": incident_name,
+        "total_patients": len(inserted_cases),
+        "assigned_count": assigned_count,
+        "control_room_count": control_room_count,
+        "by_severity": by_sev,
+        "by_hospital": sorted(by_hosp.values(), key=lambda x: (-x["total"], x["hospital_name"])),
+        "cases": case_summaries,
+    }
 
 
 class DataStore:
@@ -206,6 +273,23 @@ class DataStore:
         model: str = "gemini-3.5-flash-lite",
         allow_remote: bool = True,
     ) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def get_map_overview(self, user: dict[str, Any], token: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def run_mass_accident(
+        self,
+        incident_name: str,
+        lat: float,
+        lng: float,
+        patient_count: int,
+        user: dict[str, Any],
+        token: str,
+    ) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def clear_mass_accident_demo(self, user: dict[str, Any], token: str) -> dict[str, Any]:
         raise NotImplementedError
 
     def link_patient_to_case(
@@ -1385,6 +1469,192 @@ class SupabaseStore(DataStore):
         updated = self.get_case_detail(case_id, user, token)
         updated["handover"] = handover
         return updated
+
+    def get_map_overview(self, user: dict[str, Any], token: str) -> dict[str, Any]:
+        hospitals = self.list_hospitals(user, token)
+        cases = self.list_cases(user, token)
+        shadow = self.get_shadow_mode(user, token)
+        alerts = self.list_alerts(user, token, limit=12)
+
+        shadow_by_h = {h["hospital_id"]: h for h in shadow["hospitals"]}
+        hosp_by_id = {h["id"]: h for h in hospitals}
+
+        map_hospitals = []
+        for h in hospitals:
+            sm = shadow_by_h.get(h["id"], {})
+            map_hospitals.append(
+                {
+                    "id": h["id"],
+                    "name": h["name"],
+                    "area": h["area"],
+                    "phone": h["phone"],
+                    "lat": h["lat"],
+                    "lng": h["lng"],
+                    "icu_beds_available": h["icu_beds_available"],
+                    "icu_beds_total": h["icu_beds_total"],
+                    "trauma_beds_available": h["trauma_beds_available"],
+                    "trauma_beds_total": h["trauma_beds_total"],
+                    "operating_rooms_available": h["operating_rooms_available"],
+                    "ventilators_available": h["ventilators_available"],
+                    "shadow_level": sm.get("level", "normal"),
+                    "incoming_critical_cases": sm.get("incoming_critical_cases", 0),
+                }
+            )
+
+        active_statuses = {"awaiting_hospital", "accepted", "en_route", "manual_control_room"}
+        map_cases = []
+        for c in cases:
+            if c.get("status") not in active_statuses:
+                continue
+            target = hosp_by_id.get(c.get("assigned_hospital_id"))
+            map_cases.append(
+                {
+                    "id": c["id"],
+                    "case_code": c["case_code"],
+                    "patient_name": c["patient_name"],
+                    "injury_type": c["injury_type"],
+                    "final_severity": c["final_severity"],
+                    "status": c["status"],
+                    "pickup_address": c["pickup_address"],
+                    "pickup_lat": c["pickup_lat"],
+                    "pickup_lng": c["pickup_lng"],
+                    "assigned_hospital_id": c.get("assigned_hospital_id"),
+                    "assigned_hospital_name": target["name"] if target else None,
+                    "hospital_lat": target["lat"] if target else None,
+                    "hospital_lng": target["lng"] if target else None,
+                    "travel_minutes": c.get("travel_minutes"),
+                    "travel_is_estimate": c.get("travel_is_estimate", True),
+                    "match_reason": c.get("match_reason", ""),
+                }
+            )
+
+        return {
+            "hospitals": map_hospitals,
+            "active_cases": map_cases,
+            "alerts": alerts,
+            "shadow_mode": shadow,
+        }
+
+    def run_mass_accident(
+        self,
+        incident_name: str,
+        lat: float,
+        lng: float,
+        patient_count: int,
+        user: dict[str, Any],
+        token: str,
+    ) -> dict[str, Any]:
+        hospitals = self.list_hospitals(user, token)
+        plan = build_mass_accident_plan(
+            incident_name=incident_name,
+            lat=lat,
+            lng=lng,
+            hospitals=hospitals,
+            patient_count=patient_count,
+            use_osrm=False,
+        )
+
+        batch_tag = secrets.token_hex(2).upper()
+        expires_at = (utc_now() + timedelta(seconds=REQUEST_TIMEOUT_SECONDS)).isoformat()
+        case_rows = []
+        for item in plan:
+            p = item["payload"]
+            tr = item["triage"]
+            mt = item["match"]
+            rec = mt.get("recommended")
+            case_rows.append(
+                {
+                    **p,
+                    "case_code": f"CLN-MC-{batch_tag}-{item['priority_order']:02d}",
+                    "created_by": user["id"],
+                    "news2_score": tr["news2_score"],
+                    "calculated_severity": tr["calculated_severity"],
+                    "final_severity": tr["calculated_severity"],
+                    "manual_assessment_required": tr["manual_assessment_required"],
+                    "assigned_hospital_id": rec["hospital_id"] if rec else None,
+                    "match_reason": rec["match_reason"] if rec else mt["control_room_message"],
+                    "travel_minutes": rec["travel_minutes"] if rec else None,
+                    "travel_is_estimate": rec["travel_is_estimate"] if rec else False,
+                    "status": "awaiting_hospital" if rec else "manual_control_room",
+                }
+            )
+
+        with httpx.Client(timeout=20.0) as client:
+            c_resp = client.post(
+                f"{self.url}/rest/v1/emergency_cases",
+                headers=self._user_headers(token, prefer="return=representation"),
+                json=case_rows,
+            )
+            inserted_cases = self._handle_response(c_resp, "Could not save mass accident cases.")
+
+            req_rows = []
+            ev_rows = []
+            for created, item in zip(inserted_cases, plan):
+                rec = item["match"].get("recommended")
+                if rec:
+                    req_rows.append(
+                        {
+                            "case_id": created["id"],
+                            "hospital_id": rec["hospital_id"],
+                            "status": "pending",
+                            "match_reason": rec["match_reason"],
+                            "expires_at": expires_at,
+                        }
+                    )
+                ev_rows.append(
+                    {
+                        "case_id": created["id"],
+                        "hospital_id": rec["hospital_id"] if rec else None,
+                        "step_name": "TRIAGE",
+                        "status": "error" if created["final_severity"] == "high" else "warn" if created["final_severity"] == "medium" else "ok",
+                        "message": f"[Mass Accident #{item['priority_order']}] {item['triage']['summary']}",
+                        "actor_id": user["id"],
+                    }
+                )
+                ev_rows.append(
+                    {
+                        "case_id": created["id"],
+                        "hospital_id": rec["hospital_id"] if rec else None,
+                        "step_name": "ROUTING",
+                        "status": "ok" if rec else "error",
+                        "message": (
+                            f"[Mass Accident #{item['priority_order']}] Routed to {rec['hospital_name']} — {rec['match_reason']}"
+                            if rec
+                            else item["match"]["control_room_message"]
+                        ),
+                        "actor_id": user["id"],
+                    }
+                )
+
+            if req_rows:
+                client.post(
+                    f"{self.url}/rest/v1/hospital_requests",
+                    headers=self._user_headers(token),
+                    json=req_rows,
+                )
+            if ev_rows:
+                client.post(
+                    f"{self.url}/rest/v1/case_events",
+                    headers=self._user_headers(token),
+                    json=ev_rows,
+                )
+
+        return _summarize_mass_accident(incident_name, inserted_cases, plan, hospitals)
+
+    def clear_mass_accident_demo(self, user: dict[str, Any], token: str) -> dict[str, Any]:
+        with httpx.Client(timeout=15.0) as client:
+            resp = client.get(
+                f"{self.url}/rest/v1/emergency_cases",
+                headers=self._user_headers(token),
+                params={"case_code": "like.CLN-MC-%", "select": "id,status"},
+            )
+            rows = self._handle_response(resp, "Could not list mass accident demo cases.")
+        cleared = 0
+        for r in rows:
+            if r["status"] not in ("cancelled", "discharged"):
+                self.release_case(r["id"], "cancelled", "Mass accident demo cleared", user, token)
+                cleared += 1
+        return {"ok": True, "cleared_count": cleared}
 
     def link_patient_to_case(
         self, patient_email: str, case_id: str, user: dict[str, Any], token: str
@@ -2884,6 +3154,188 @@ class DemoStore(DataStore):
         updated = self.get_case_detail(case_id, user, token)
         updated["handover"] = handover
         return updated
+
+    def get_map_overview(self, user: dict[str, Any], token: str) -> dict[str, Any]:
+        hospitals = self.list_hospitals(user, token)
+        cases = self.list_cases(user, token)
+        shadow = self.get_shadow_mode(user, token)
+        alerts = self.list_alerts(user, token, limit=12)
+
+        shadow_by_h = {h["hospital_id"]: h for h in shadow["hospitals"]}
+        hosp_by_id = {h["id"]: h for h in hospitals}
+
+        map_hospitals = []
+        for h in hospitals:
+            sm = shadow_by_h.get(h["id"], {})
+            map_hospitals.append(
+                {
+                    "id": h["id"],
+                    "name": h["name"],
+                    "area": h["area"],
+                    "phone": h["phone"],
+                    "lat": h["lat"],
+                    "lng": h["lng"],
+                    "icu_beds_available": h["icu_beds_available"],
+                    "icu_beds_total": h["icu_beds_total"],
+                    "trauma_beds_available": h["trauma_beds_available"],
+                    "trauma_beds_total": h["trauma_beds_total"],
+                    "operating_rooms_available": h["operating_rooms_available"],
+                    "ventilators_available": h["ventilators_available"],
+                    "shadow_level": sm.get("level", "normal"),
+                    "incoming_critical_cases": sm.get("incoming_critical_cases", 0),
+                }
+            )
+
+        active_statuses = {"awaiting_hospital", "accepted", "en_route", "manual_control_room"}
+        map_cases = []
+        for c in cases:
+            if c.get("status") not in active_statuses:
+                continue
+            target = hosp_by_id.get(c.get("assigned_hospital_id"))
+            map_cases.append(
+                {
+                    "id": c["id"],
+                    "case_code": c["case_code"],
+                    "patient_name": c["patient_name"],
+                    "injury_type": c["injury_type"],
+                    "final_severity": c["final_severity"],
+                    "status": c["status"],
+                    "pickup_address": c["pickup_address"],
+                    "pickup_lat": c["pickup_lat"],
+                    "pickup_lng": c["pickup_lng"],
+                    "assigned_hospital_id": c.get("assigned_hospital_id"),
+                    "assigned_hospital_name": target["name"] if target else None,
+                    "hospital_lat": target["lat"] if target else None,
+                    "hospital_lng": target["lng"] if target else None,
+                    "travel_minutes": c.get("travel_minutes"),
+                    "travel_is_estimate": c.get("travel_is_estimate", True),
+                    "match_reason": c.get("match_reason", ""),
+                }
+            )
+
+        return {
+            "hospitals": map_hospitals,
+            "active_cases": map_cases,
+            "alerts": alerts,
+            "shadow_mode": shadow,
+        }
+
+    def run_mass_accident(
+        self,
+        incident_name: str,
+        lat: float,
+        lng: float,
+        patient_count: int,
+        user: dict[str, Any],
+        token: str,
+    ) -> dict[str, Any]:
+        hospitals = self.list_hospitals(user, token)
+        plan = build_mass_accident_plan(
+            incident_name=incident_name,
+            lat=lat,
+            lng=lng,
+            hospitals=hospitals,
+            patient_count=patient_count,
+            use_osrm=False,
+        )
+
+        batch_tag = secrets.token_hex(2).upper()
+        now = utc_now()
+        now_iso = now.isoformat()
+        expires_at = (now + timedelta(seconds=REQUEST_TIMEOUT_SECONDS)).isoformat()
+        inserted_cases: list[dict[str, Any]] = []
+
+        with self._tx_lock:
+            for item in plan:
+                p = item["payload"]
+                tr = item["triage"]
+                mt = item["match"]
+                rec = mt.get("recommended")
+                cid = str(uuid.uuid4())
+                rec_case = {
+                    "id": cid,
+                    "case_code": f"CLN-MC-{batch_tag}-{item['priority_order']:02d}",
+                    "created_by": user["id"],
+                    "patient_user_id": None,
+                    **p,
+                    "news2_score": tr["news2_score"],
+                    "calculated_severity": tr["calculated_severity"],
+                    "final_severity": tr["calculated_severity"],
+                    "manual_assessment_required": tr["manual_assessment_required"],
+                    "severity_override_reason": "",
+                    "assigned_hospital_id": rec["hospital_id"] if rec else None,
+                    "match_reason": rec["match_reason"] if rec else mt["control_room_message"],
+                    "travel_minutes": rec["travel_minutes"] if rec else None,
+                    "travel_is_estimate": rec["travel_is_estimate"] if rec else False,
+                    "status": "awaiting_hospital" if rec else "manual_control_room",
+                    "ai_handover_draft": "",
+                    "ai_is_fallback": False,
+                    "created_at": now_iso,
+                    "updated_at": now_iso,
+                }
+                self.state["cases"][cid] = rec_case
+                inserted_cases.append(copy.deepcopy(rec_case))
+
+                if rec:
+                    req_id = str(uuid.uuid4())
+                    self.state["requests"][req_id] = {
+                        "id": req_id,
+                        "case_id": cid,
+                        "hospital_id": rec["hospital_id"],
+                        "status": "pending",
+                        "bed_type_reserved": None,
+                        "blood_group_reserved": None,
+                        "blood_units_reserved": 0,
+                        "doctor_id_reserved": None,
+                        "match_reason": rec["match_reason"],
+                        "decision_note": "",
+                        "decided_by": None,
+                        "expires_at": expires_at,
+                        "created_at": now_iso,
+                        "updated_at": now_iso,
+                    }
+
+                self.state["events"].append(
+                    {
+                        "id": str(uuid.uuid4()),
+                        "case_id": cid,
+                        "hospital_id": rec["hospital_id"] if rec else None,
+                        "step_name": "TRIAGE",
+                        "status": "error" if rec_case["final_severity"] == "high" else "warn" if rec_case["final_severity"] == "medium" else "ok",
+                        "message": f"[Mass Accident #{item['priority_order']}] {tr['summary']}",
+                        "actor_id": user["id"],
+                        "created_at": now_iso,
+                    }
+                )
+                self.state["events"].append(
+                    {
+                        "id": str(uuid.uuid4()),
+                        "case_id": cid,
+                        "hospital_id": rec["hospital_id"] if rec else None,
+                        "step_name": "ROUTING",
+                        "status": "ok" if rec else "error",
+                        "message": (
+                            f"[Mass Accident #{item['priority_order']}] Routed to {rec['hospital_name']} — {rec['match_reason']}"
+                            if rec
+                            else mt["control_room_message"]
+                        ),
+                        "actor_id": user["id"],
+                        "created_at": now_iso,
+                    }
+                )
+
+        return _summarize_mass_accident(incident_name, inserted_cases, plan, hospitals)
+
+    def clear_mass_accident_demo(self, user: dict[str, Any], token: str) -> dict[str, Any]:
+        mc_ids = [
+            c["id"]
+            for c in self.state["cases"].values()
+            if str(c.get("case_code", "")).startswith("CLN-MC-")
+            and c.get("status") not in ("cancelled", "discharged")
+        ]
+        for cid in mc_ids:
+            self.release_case(cid, "cancelled", "Mass accident demo cleared", user, token)
+        return {"ok": True, "cleared_count": len(mc_ids)}
 
     def link_patient_to_case(
         self, patient_email: str, case_id: str, user: dict[str, Any], token: str
